@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.1.0
+
+- **Install:** every install builds a fresh environment from the hash-locked set and swaps it in. Nothing from an earlier install is reused.
+- **Private directory:** the CLI and the reader use only a verified `$XDG_RUNTIME_DIR`: a real directory, owned by you, mode 0700. There is no `/tmp` fallback. The CLI checks the socket's type and owner, and the state file is staged under a random name.
+- **Stop race:** starting playback and Stop share one lock, so a stopped passage can never start playing.
+- **Limits:** the selection is read only up to its cap. Each request is read on its own thread with a 5-second deadline (at most 8 at once), so a stalled client can't delay Stop.
+- **Uninstall:** the block must contain exactly SpeakUp's own binding. The replacement is staged under a random name and abandoned if `bindings.lua` changed in the meantime.
+
 ## 2.0.0
 
 - **Privacy:** the shortcut reads only the selection. The clipboard is read only with `speakup --clipboard`.

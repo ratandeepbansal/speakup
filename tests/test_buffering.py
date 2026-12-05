@@ -20,7 +20,7 @@ def make_daemon(tmp_path, monkeypatch, peak):
     monkeypatch.setattr(speakup, "STATE", tmp_path / "state.json")
     monkeypatch.setattr(speakup.subprocess, "Popen", FakePlayer)
     d = speakup.Daemon.__new__(speakup.Daemon)
-    d.conf = dict(speakup.DEFAULTS); d.lock = threading.Lock(); d.gen = 0
+    d.conf = dict(speakup.DEFAULTS); d.lock = threading.Lock(); d.plock = threading.Lock(); d.gen = 0
     d.player = None; d.paused = False; d.state = {"status": "idle"}
 
     def synth(text, fast=False):
@@ -60,9 +60,9 @@ def test_request_text_is_capped():
 
 
 def test_state_file_is_private(tmp_path, monkeypatch):
-    monkeypatch.setattr(speakup, "STATE", tmp_path / "state.json")
+    monkeypatch.setattr(speakup, "STATE", tmp_path / speakup.private_run.STATE_NAME)
     speakup.write_state({"status": "speaking", "text": "secret"})
-    assert (tmp_path / "state.json").stat().st_mode & 0o777 == 0o600
+    assert speakup.STATE.stat().st_mode & 0o777 == 0o600
 
 
 def test_no_synthesis_while_paused(tmp_path, monkeypatch):
@@ -82,3 +82,49 @@ def test_no_synthesis_while_paused(tmp_path, monkeypatch):
     assert calls[0] == before            # nothing new while paused
     d.paused = False
     d.stop(); t.join(2)
+
+
+def test_stop_never_lets_a_cancelled_passage_start(tmp_path, monkeypatch):
+    """Force Stop into the window between the job check and starting playback.
+    Whatever the timing, a player that starts must be one Stop then terminates."""
+    d = make_daemon(tmp_path, monkeypatch, [0])
+    players = []
+
+    class StopsWhileStarting(FakePlayer):
+        def __init__(self, args):
+            if not players:                          # first start: fire Stop right now
+                t = threading.Thread(target=d.stop); t.start()
+                t.join(0.3)                          # without the lock, Stop finishes first
+            self.terminated = False
+            super().__init__(args, secs=5)           # long enough that only Stop ends it
+            players.append(self)
+        def terminate(self):
+            self.terminated = True
+            super().terminate()
+
+    monkeypatch.setattr(speakup.subprocess, "Popen", StopsWhileStarting)
+    t = threading.Thread(target=d.run, args=("One. Two. Three.", d.gen)); t.start()
+    t.join(3)
+    assert not t.is_alive(), "a cancelled passage kept playing"
+    assert all(p.terminated for p in players)
+
+
+def test_stalled_client_does_not_delay_other_requests(tmp_path, monkeypatch):
+    import socket as so
+    sock_path = tmp_path / "s.sock"
+    def listen():
+        s = so.socket(so.AF_UNIX); s.bind(str(sock_path)); s.listen(8); return s
+    monkeypatch.setattr(speakup, "listen_socket", listen)
+    monkeypatch.setattr(speakup, "CONF", tmp_path / "config.toml")
+    d = make_daemon(tmp_path, monkeypatch, [0])
+    d.cmdlock = threading.Lock(); d.slots = threading.BoundedSemaphore(8)
+    threading.Thread(target=d.serve, daemon=True).start()
+    while not sock_path.exists():
+        time.sleep(0.01)
+    stalled = so.socket(so.AF_UNIX); stalled.connect(str(sock_path))   # sends nothing
+    t = time.monotonic()
+    c = so.socket(so.AF_UNIX); c.settimeout(2); c.connect(str(sock_path))
+    c.sendall(b'{"cmd": "stop"}\n')
+    assert c.makefile().readline().strip()
+    assert time.monotonic() - t < 1.0
+    stalled.close()

@@ -9,20 +9,18 @@ systemctl --user stop speakup.service 2>/dev/null || true
 rm -f "$HOME/.config/systemd/user/speakup.socket" "$HOME/.config/systemd/user/speakup.service" "$HOME/.local/bin/speakup"
 systemctl --user daemon-reload
 rm -rf "$HOME/.local/share/speakup"
-rm -f "${XDG_RUNTIME_DIR:-/tmp}/speakup-state.json"
+if [[ -n ${XDG_RUNTIME_DIR:-} ]]; then rm -f "$XDG_RUNTIME_DIR/speakup-state.json"; fi
 
-# Remove the shortcut only when exactly one complete marked block exists.
+# Remove the shortcut only when exactly one intact, unedited block exists.
 if [[ -f $BINDINGS ]]; then
-  if python3 "$HERE/tools/remove_block.py" "$BINDINGS"
-  then
-    cp "$BINDINGS" "$BINDINGS.bak.$(date +%s)"
-    mv "$BINDINGS.speakup-new" "$BINDINGS"
-    hyprctl reload >/dev/null 2>&1 || true
-    echo "Removed the Super + Ctrl + / shortcut."
-  elif [[ $? == 1 ]]; then
-    echo "The SpeakUp block in $BINDINGS looks edited, so it was left alone."
-    echo "Remove the lines between '-- >>> speakup' and '-- <<< speakup' yourself."
-  fi
+  rc=0; python3 "$HERE/tools/remove_block.py" "$BINDINGS" || rc=$?
+  case $rc in
+    0) hyprctl reload >/dev/null 2>&1 || true
+       echo "Removed the Super + Ctrl + / shortcut (backup kept next to $BINDINGS)." ;;
+    1) echo "The SpeakUp block in $BINDINGS was edited or is incomplete, so it was left alone."
+       echo "Remove the lines between '-- >>> speakup' and '-- <<< speakup' yourself." ;;
+    3) echo "$BINDINGS changed while uninstalling, so it was left alone. Run this again." ;;
+  esac
 fi
 
 a=""

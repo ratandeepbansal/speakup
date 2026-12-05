@@ -9,19 +9,27 @@
 """
 import json, os, socket, subprocess, sys, time, tomllib
 
-RUN = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
-SOCK = os.path.join(RUN, "speakup.sock")
-STATE = os.path.join(RUN, "speakup-state.json")
+# The shared private-directory checks live beside the reader.
+sys.path.insert(0, os.environ.get("SPEAKUP_LIB", os.path.expanduser("~/.local/share/speakup")))
+import private_run  # noqa: E402
+
 MAX_CHARS = 50_000
+MAX_READ = MAX_CHARS * 4          # bytes read from the selection: enough for 50k UTF-8 chars
 
 
 def paste(primary):
-    """The selection (primary) or the clipboard. Never falls back from one to the other."""
+    """The selection (primary) or the clipboard, read only up to MAX_READ bytes.
+    Never falls back from one to the other."""
     args = ["wl-paste", "--no-newline"] + (["--primary"] if primary else [])
     try:
-        return subprocess.run(args, capture_output=True, text=True, timeout=2).stdout
-    except Exception:
+        p = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    except OSError:
         return ""
+    try:
+        data = p.stdout.read(MAX_READ)
+    finally:
+        p.kill(); p.wait()
+    return data.decode("utf-8", errors="ignore")[:MAX_CHARS]
 
 
 def saved_settings():
@@ -39,20 +47,28 @@ def cold():
     return r.returncode != 0
 
 
-def show_loading(text):
+def show_loading(run, text):
     """Tell the overlay through the private state file, so the text never appears in argv."""
     state = {"status": "loading", "text": text.strip()[:240], **saved_settings(), "at": time.time()}
-    tmp = f"{STATE}.{os.getpid()}"
     try:
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w") as f:
-            json.dump(state, f)
-        os.replace(tmp, STATE)
+        private_run.write_state(run, state)
     except OSError:
         pass
 
 
+def fail(title, body):
+    subprocess.run(["notify-send", "-a", "SpeakUp", title, body])
+    print(f"{title}: {body}", file=sys.stderr)
+    return 1
+
+
 def main(a):
+    try:
+        run = private_run.runtime_dir()
+    except private_run.NoPrivateDir as e:
+        return fail("SpeakUp needs a private runtime folder", str(e))
+    sock = run / private_run.SOCK_NAME
+
     if not a:
         msg = {"cmd": "toggle", "text": paste(primary=True)}
     elif a[0] in ("-h", "--help"):
@@ -69,17 +85,16 @@ def main(a):
     if "text" in msg:
         msg["text"] = msg["text"][:MAX_CHARS]
         if msg["text"].strip() and cold():
-            show_loading(msg["text"])
+            show_loading(run, msg["text"])
     try:
+        private_run.check_socket(sock)
         s = socket.socket(socket.AF_UNIX)
         s.settimeout(90)                       # first read after idle waits for the model
-        s.connect(SOCK)
+        s.connect(str(sock))
         s.sendall(json.dumps(msg, ensure_ascii=False).encode() + b"\n")
         print(s.makefile().readline().strip())
-    except OSError as e:
-        subprocess.run(["notify-send", "-a", "SpeakUp", "Reader isn't available",
-                        f"{e}. Check: systemctl --user status speakup.socket"])
-        return 1
+    except (OSError, private_run.NoPrivateDir) as e:
+        return fail("Reader isn't available", f"{e}. Check: systemctl --user status speakup.socket")
     return 0
 
 

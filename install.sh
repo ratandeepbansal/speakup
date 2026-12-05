@@ -25,10 +25,15 @@ done
 
 say "Setting up the reader in $DATA"
 mkdir -p "$DATA" "$UNITS" "$HOME/.local/bin"
-[[ -x "$DATA/venv/bin/python" ]] || uv venv -q -p 3.12 "$DATA/venv"
-# Exact reviewed versions, each checked against its recorded hash.
-VIRTUAL_ENV="$DATA/venv" uv pip install -q --require-hashes -r "$HERE/requirements.lock"
-install -m 644 "$HERE/daemon/speakup.py" "$DATA/speakup.py"
+# Always build a fresh environment from the locked, hash-checked set, then swap it
+# in, so nothing from an earlier install is reused.
+systemctl --user stop speakup.service 2>/dev/null || true
+rm -rf "$DATA/venv.new"
+uv venv -q -p 3.12 "$DATA/venv.new"
+VIRTUAL_ENV="$DATA/venv.new" uv pip install -q --require-hashes --reinstall -r "$HERE/requirements.lock"
+rm -rf "$DATA/venv"
+mv "$DATA/venv.new" "$DATA/venv"
+install -m 644 "$HERE/daemon/speakup.py" "$HERE/daemon/private_run.py" "$DATA/"
 install -m 755 "$HERE/bin/speakup" "$HOME/.local/bin/speakup"
 
 say "Installing the on-demand service"
