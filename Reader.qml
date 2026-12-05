@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Effects
 import QtQuick.Shapes
 import Quickshell
+import Quickshell.Io
 import Quickshell.Wayland
 import qs.Commons
 import qs.Commons as Commons
@@ -55,7 +56,11 @@ Item {
          + "<font color='" + root.dimHex + "'>" + esc(dim) + "</font>"
   }
 
+  property string lastJson: ""
+
   function update(json) {
+    if (json === root.lastJson) return    // the file is re-read while open; act on changes only
+    root.lastJson = json
     var p
     try { p = JSON.parse(json) } catch (e) { return }
     var newSentence = Number(p.started || 0) !== root.started
@@ -91,9 +96,28 @@ Item {
     onTriggered: root.progress = Math.min(1, (Date.now() - root.started - root.pausedFor) / (root.duration * 1000))
   }
 
+  // The reader publishes its state to a file only this user can read, so the
+  // text being spoken never travels through command-line arguments.
+  FileView {
+    id: stateFile
+    path: Quickshell.env("XDG_RUNTIME_DIR") + "/speakup-state.json"
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: root.update(stateFile.text())
+  }
+
+  // The file is replaced atomically; after a replace some watchers lose track
+  // of it, so look again while the bar is up.
+  Timer {
+    interval: 250
+    repeat: true
+    running: root.opened
+    onTriggered: stateFile.reload()
+  }
+
   ShellIpc {
     target: "speakup"
-    function update(json: string): string { root.update(json); return "ok" }
     function state(): string { return root.status }
   }
 

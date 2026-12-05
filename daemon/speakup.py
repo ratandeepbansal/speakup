@@ -5,7 +5,7 @@ Listens on $XDG_RUNTIME_DIR/speakup.sock for one-line JSON commands:
   {"cmd":"speak","text":"..."}  {"cmd":"toggle","text":"..."}
   {"cmd":"stop"} {"cmd":"pause"} {"cmd":"voice","value":"next"|"F1"}
   {"cmd":"speed","value":"+"|"-"|1.1} {"cmd":"state"}
-Pushes state to the Omarchy shell overlay with `omarchy-shell speakup update`.
+Publishes its state to the overlay through $XDG_RUNTIME_DIR/speakup-state.json (mode 0600).
 """
 import json, os, re, signal, socket, subprocess, tempfile, threading, time, tomllib, wave
 from pathlib import Path
@@ -14,10 +14,23 @@ import numpy as np
 
 RUN = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp"))
 SOCK = RUN / "speakup.sock"
+STATE = RUN / "speakup-state.json"   # read by the overlay; private to this user
+MAX_CHARS = 50_000                    # longest text one request may carry
+MAX_REQUEST = 256 * 1024              # bytes accepted on the socket per request
+AHEAD = 3                             # chunks of audio prepared ahead of playback
 CONF = Path.home() / ".config/speakup/config.toml"
 IDLE_EXIT = 180            # seconds with nothing to do before the process quits
 VOICES = [f"{g}{i}" for g in "FM" for i in range(1, 6)]
 DEFAULTS = {"voice": "F1", "speed": 1.05, "steps": 8, "lang": "en", "glow": True}
+
+
+def write_state(state):
+    """Atomically replace the overlay's state file, readable only by this user."""
+    tmp = STATE.with_name(f".{STATE.name}.{os.getpid()}")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(state, f)
+    os.replace(tmp, STATE)
 
 
 def load_conf():
@@ -94,12 +107,11 @@ class Daemon:
     def push(self, **kw):
         self.state = {**self.state, **kw, "voice": self.conf["voice"],
                       "speed": round(float(self.conf["speed"]), 2), "paused": self.paused,
-                      "glow": bool(self.conf.get("glow", True))}
+                      "glow": bool(self.conf.get("glow", True)), "at": time.time()}
         try:
-            subprocess.Popen(["omarchy-shell", "speakup", "update", json.dumps(self.state)],
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        except FileNotFoundError:
-            pass
+            write_state(self.state)
+        except OSError as e:
+            print("state write failed:", e, flush=True)
 
     # ---------- playback ----------
     def synth(self, text, fast=False):
@@ -130,10 +142,16 @@ class Daemon:
 
         def producer():
             for i, s in enumerate(parts):
+                with cv:   # stay at most AHEAD chunks ahead, and idle while paused
+                    while gen == self.gen and (len(ready) >= AHEAD or self.paused):
+                        cv.wait(0.2)
                 if gen != self.gen:
                     return
                 r = self.synth(s, fast=(i == 0))
                 with cv:
+                    if gen != self.gen:      # cancelled while synthesizing: clean up our own file
+                        os.unlink(r[0])
+                        return
                     ready[i] = r; cv.notify_all()
 
         threading.Thread(target=producer, daemon=True).start()
@@ -144,7 +162,9 @@ class Daemon:
                     cv.wait(0.1)
             if gen != self.gen:
                 break
-            path, secs = ready.pop(i)
+            with cv:
+                path, secs = ready.pop(i)
+                cv.notify_all()
             self.push(status="speaking", text=s, index=i, count=len(parts),
                       duration=secs, started=time.time() * 1000)
             self.player = subprocess.Popen(["pw-play", path])
@@ -152,8 +172,10 @@ class Daemon:
             os.unlink(path)
             if gen != self.gen:
                 break
-        for p, _ in ready.values():
-            os.unlink(p)
+        with cv:
+            for p, _ in ready.values():
+                os.unlink(p)
+            ready.clear()
         if gen == self.gen:
             self.player = None
             self.push(status="idle", text="")
@@ -175,6 +197,7 @@ class Daemon:
         return self.state.get("status") in ("loading", "speaking")
 
     def speak(self, text):
+        text = text[:MAX_CHARS]
         self.stop()
         gen = self.gen
         threading.Thread(target=self.run, args=(text, gen), daemon=True).start()
@@ -218,6 +241,8 @@ class Daemon:
         return self.state
 
     def serve(self):
+        for stale in RUN.glob("speakup-*.wav"):   # left by a crash
+            stale.unlink(missing_ok=True)
         srv = listen_socket()
         srv.settimeout(15)
         if not CONF.exists():
@@ -238,11 +263,14 @@ class Daemon:
             with c:
                 try:
                     data = b""
-                    while not data.endswith(b"\n"):
+                    while not data.endswith(b"\n") and len(data) <= MAX_REQUEST:
                         chunk = c.recv(65536)
                         if not chunk:
                             break
                         data += chunk
+                    if len(data) > MAX_REQUEST:
+                        c.sendall(b'{"error": "request too large"}\n')
+                        continue
                     reply = self.handle(json.loads(data or b"{}"))
                     c.sendall(json.dumps(reply).encode() + b"\n")
                 except Exception as e:

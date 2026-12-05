@@ -17,7 +17,7 @@ omarchy plugin add https://github.com/ratandeepbansal/speakup.git --enable
 ~/.config/omarchy/plugins/io.github.ratandeepbansal.speakup/install.sh
 ```
 
-The installer:
+The installer (it asks before changing your keybindings):
 
 - sets up a private Python environment in `~/.local/share/speakup`
 - adds the `speakup` command
@@ -45,6 +45,7 @@ Long text starts playing as soon as the first sentence is ready. The rest is ren
 
 ```bash
 speakup                  # read the selection, or stop if reading
+speakup --clipboard      # read the clipboard instead
 speakup "any text"       # read this
 speakup pause | stop
 speakup voice M2         # or: next, prev
@@ -52,6 +53,13 @@ speakup speed 1.3        # or: +, -
 ```
 
 Your voice and speed are remembered between reads. Settings are saved in `~/.config/speakup/config.toml`, including `lang` for any of Supertonic's 31 languages, `steps` for quality (5–12), and `glow = false` if you'd rather the edge stay still.
+
+## Privacy
+
+- **Selection only:** the shortcut reads only what you've selected. If nothing is selected, it tells you so. It never falls back to your clipboard; use `speakup --clipboard` when you want that.
+- **Private hand-off:** text passes from the reader to the bar through a file only you can read (`$XDG_RUNTIME_DIR/speakup-state.json`, mode 0600). It never appears in command-line arguments other programs can list.
+- **Limits:** one request holds up to 50,000 characters. The reader prepares at most three sentences of audio ahead and stops working while paused, so a long article never fills memory.
+- **Pinned dependencies:** `install.sh` installs exact versions from `requirements.lock` and checks every download against its recorded hash.
 
 ## Uninstall
 

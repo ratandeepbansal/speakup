@@ -17,14 +17,17 @@ ask() {
 }
 [[ ${1:-} == "--yes" || ${1:-} == "-y" ]] && ASSUME_YES=1
 
-for cmd in uv wl-paste pw-play omarchy-shell; do
+[[ $(uname -m) == x86_64 ]] || { echo "SpeakUp's locked dependencies are built for x86_64 only." >&2; exit 1; }
+
+for cmd in uv wl-paste pw-play omarchy-shell python3; do
   command -v "$cmd" >/dev/null || { echo "Missing '$cmd'. Install it and run this again." >&2; exit 1; }
 done
 
 say "Setting up the reader in $DATA"
 mkdir -p "$DATA" "$UNITS" "$HOME/.local/bin"
 [[ -x "$DATA/venv/bin/python" ]] || uv venv -q -p 3.12 "$DATA/venv"
-VIRTUAL_ENV="$DATA/venv" uv pip install -q --upgrade supertonic
+# Exact reviewed versions, each checked against its recorded hash.
+VIRTUAL_ENV="$DATA/venv" uv pip install -q --require-hashes -r "$HERE/requirements.lock"
 install -m 644 "$HERE/daemon/speakup.py" "$DATA/speakup.py"
 install -m 755 "$HERE/bin/speakup" "$HOME/.local/bin/speakup"
 
