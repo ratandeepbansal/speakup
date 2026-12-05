@@ -4,7 +4,7 @@ Select text anywhere on [Omarchy](https://omarchy.org), press **Super + Ctrl + /
 
 > I use text-to-speech a lot, and I wanted something that works system-wide: in the browser, the terminal, a PDF, anywhere I can select text. Nothing I found did that on Omarchy, so I made this.
 
-While it reads, a small bar at the bottom of the screen shows the sentence and lights each word as it's spoken. A glow of your theme's accent colour travels around its edge. The bar follows your Omarchy theme.
+While it reads, a small bar at the bottom of the screen shows the sentence and lights each word as it's spoken. A glow in your theme's accent colour follows the voice: it travels once around the edge per sentence, so you can see how far along you are, and swells with the voice's loudness. The bar follows your Omarchy theme.
 
 - **Voice:** click to cycle through 10 voices (F1–F5, M1–M5), or scroll on it
 - **− / +:** reading speed, 0.7× to 2×

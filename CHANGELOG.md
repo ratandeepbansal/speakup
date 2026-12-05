@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.1.0
+
+- **The glow follows the voice.** While speaking, the light travels the border once per sentence, starting at top centre and running clockwise, so its position shows how far through the sentence you are. It moves at an even pace along the edge, even on the wide card. The halo swells and settles with the voice's actual loudness, which the reader measures 30 times a second from each sentence's audio. It rises quickly and falls slowly, so it pulses with speech instead of flickering.
+- **Loading** shows a slow comet, one lap every 2.4 s. **Paused** freezes the light where it is and lets the halo sink to a slowly breathing ember.
+- The light now has a direction: a bright head, a long trailing tail and only a short glow ahead. `glow = false` still keeps it still.
+
 ## 3.0.8
 
 - **Stalled starts:** when the client gives up waiting, it now stops the uv process it started and everything under it (SIGTERM, then SIGKILL), instead of leaving it running. The reader also has its own 900 s startup watchdog: if it can't verify, download or load the model in time, it exits and releases the single-instance lock, so a stalled reader can't block later starts.

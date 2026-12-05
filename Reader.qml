@@ -191,12 +191,12 @@ Item {
       }
       property real lap: 0            // loading comet, 0..1 per lap
 
-      // Loading: one slow comet lap every 2.4 s.
+      // Loading: one slow comet lap every 3.2 s.
       onLapChanged: if (root.status === "loading") glow.angle = glow.perimeterAngle(glow.lap)
       NumberAnimation on lap {
         id: comet
         from: 0; to: 1
-        duration: 2400
+        duration: 3200
         loops: Animation.Infinite
         running: glow.live && root.status === "loading"
       }
@@ -221,13 +221,14 @@ Item {
             var t = (Date.now() - root.started - root.pausedFor) / 1000
             var i = Math.floor(t * 30)
             var d = i >= 0 && i < root.env.length ? root.env.charCodeAt(i) - 48 : 0
-            target = 0.18 + 0.82 * d / 9
+            target = 0.25 + 0.75 * d / 9
           } else if (root.status === "loading") {
             target = 0.4
           } else {
             target = 0.3
           }
-          glow.level += (target - glow.level) * (target > glow.level ? 0.55 : 0.12)
+          // Slow both ways, so it follows phrases rather than flickering with syllables.
+          glow.level += (target - glow.level) * (target > glow.level ? 0.08 : 0.03)
         }
       }
 
@@ -249,23 +250,21 @@ Item {
             strokeGradient: ConicalGradient {
               centerX: card.width / 2; centerY: card.height / 2
               angle: glow.angle
-              // Positions run counter-clockwise from the head while the band travels
-              // clockwise, so the long tail (just above 0) trails behind it and only a
-              // short glow (just below 1) leads.
-              GradientStop { position: 0.00; color: Qt.lighter(Commons.Color.accent, 1.55) }
-              GradientStop { position: 0.035; color: Commons.Color.accent }
-              GradientStop { position: 0.14; color: Util.alpha(Commons.Color.accent, 0.45) }
-              GradientStop { position: 0.38; color: Util.alpha(Commons.Color.accent, 0.08) }
-              GradientStop { position: 0.90; color: Util.alpha(Commons.Color.accent, 0.06) }
-              GradientStop { position: 0.975; color: Util.alpha(Commons.Color.accent, 0.4) }
-              GradientStop { position: 1.00; color: Qt.lighter(Commons.Color.accent, 1.55) }
+              // Positions run counter-clockwise from the head while the light travels
+              // clockwise: a short accent tail trails behind it and fades into the
+              // theme's muted track; ahead of it the track stays quiet.
+              GradientStop { position: 0.00; color: Commons.Color.accent }
+              GradientStop { position: 0.06; color: Util.alpha(Commons.Color.accent, 0.7) }
+              GradientStop { position: 0.20; color: Util.alpha(Commons.Color.accent, 0) }
+              GradientStop { position: 0.985; color: Util.alpha(Commons.Color.accent, 0) }
+              GradientStop { position: 1.00; color: Commons.Color.accent }
             }
           }
         }
       }
 
       // A thick ring feeds the halo; a thin one draws the lit edge.
-      Ring { id: haloRing; lineWidth: Style.space(18) }
+      Ring { id: haloRing; lineWidth: Style.space(10) }
       Ring { id: edgeRing; lineWidth: Math.max(2, Style.space(2.5)) }
 
       MultiEffect {
@@ -275,9 +274,7 @@ Item {
         blur: 1.0
         blurMax: 64
         blurMultiplier: 0.6
-        brightness: 0.2 + 0.45 * glow.level
-        opacity: root.glowOn ? 0.25 + 0.75 * glow.level : 0.75
-        scale: 1 + 0.035 * glow.level
+        opacity: root.glowOn ? 0.35 * glow.level : 0.2
       }
       MultiEffect {
         anchors.fill: edgeRing
@@ -298,7 +295,7 @@ Item {
       borderSpec: {
         var spec = Border.surfaceSpec("popups", "border", Commons.Color.popups.border, Math.max(1, Style.space(2)))
         if (!root.glowOn) return spec
-        return { color: Util.alpha(spec.color, 0.3), widths: spec.widths, gradient: null }
+        return { color: Commons.Color.muted, widths: spec.widths, gradient: null }   // the track the light runs along
       }
       radius: Style.cornerRadius
       opacity: root.opened ? 1 : 0
