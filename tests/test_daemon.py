@@ -83,3 +83,15 @@ def test_unverified_cache_is_never_loaded(tmp_path, monkeypatch):
     (own / "onnx/a.onnx").write_bytes(b"tampered")
     with pytest.raises(RuntimeError):
         speakd.verified_model_dir(download=lambda d: _model(d, {"onnx/a.onnx": b"still bad"}))
+
+
+def test_duration_margin_gives_the_last_word_room():
+    import numpy as np
+    class Real:
+        def run(self, out, feeds): return [np.array([2.0], dtype=np.float32), "rest"]
+    m = speakd.DurationMargin(Real())
+    m.speed = 1.5
+    dur, rest = m.run(None, {})
+    # the model divides by speed afterwards, so the clip gains exactly END_MARGIN seconds
+    assert abs(dur[0] / 1.5 - (2.0 / 1.5 + speakd.END_MARGIN)) < 1e-6 and rest == "rest"
+    assert speakd.END_MARGIN == 0.5

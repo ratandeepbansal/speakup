@@ -135,6 +135,21 @@ def verified_model_dir(download=_download):
     return own
 
 
+# At higher speeds Supertonic's predicted length is too short for the sentence and the
+# last word gets clipped. Giving every clip this much extra time keeps it whole.
+END_MARGIN = 0.5
+
+
+class DurationMargin:
+    """Wraps the duration predictor: adds END_MARGIN seconds after the model divides by speed."""
+    def __init__(self, real):
+        self.real, self.speed = real, 1.0
+
+    def run(self, out, feeds):
+        dur, *rest = self.real.run(out, feeds)
+        return [dur + END_MARGIN * self.speed, *rest]
+
+
 def acquire_single_instance(run_dir):
     """Hold an exclusive lock so only one reader runs; None if another has it."""
     fd = os.open(Path(run_dir) / "speakup.lock", os.O_RDWR | os.O_CREAT, 0o600)
@@ -163,6 +178,7 @@ class Daemon:
         print("loading model…", flush=True)
         from supertonic import TTS
         self.tts = TTS(model_dir=str(verified_model_dir()), auto_download=False)
+        self.margin = self.tts.model.dp_ort = DurationMargin(self.tts.model.dp_ort)
         self.styles = {}
         self.lock = threading.Lock()
         self.plock = threading.Lock()  # starting playback and stopping agree on the job
@@ -194,6 +210,8 @@ class Daemon:
     def synth(self, text, fast=False):
         steps = min(5, int(self.conf["steps"])) if fast else int(self.conf["steps"])
         with self.lock:
+            if getattr(self, "margin", None):
+                self.margin.speed = float(self.conf["speed"])
             wav, dur = self.tts.synthesize(text, voice_style=self.style(), lang=self.conf["lang"],
                                            speed=float(self.conf["speed"]),
                                            total_steps=steps)

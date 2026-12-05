@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.0.6
+
+- **Last words no longer clipped:** at faster speeds, Supertonic's predicted length was too short and the end of each sentence was cut off. Every sentence now gets 0.5 s of extra time, so the final word is spoken in full.
+
 ## 3.0.5
 
 - **Upgrade cleanup, systemd status:** if the systemd query fails (non-zero exit, or `FragmentPath`, `DropInPaths` or `ActiveState` missing), the unit is left alone instead of being treated as unloaded. After stopping a unit, the cleanup checks the exit status and asks systemd again; unless the unit is confirmed inactive, its file stays. The old data folder is kept whenever `speakup.service` can't be confirmed inactive.
