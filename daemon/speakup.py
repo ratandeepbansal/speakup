@@ -60,7 +60,8 @@ def save_conf(c):
         f'speed = {c["speed"]:.2f}   # 0.7 - 2.0\n'
         f'steps = {int(c["steps"])}      # quality 5 - 12\n'
         f'lang = "{c["lang"]}"\n'
-        f'glow = {"true" if c.get("glow", True) else "false"}   # moving light around the reading bar\n')
+        f'glow = {"true" if c.get("glow", True) else "false"}   # moving light around the reading bar\n'
+        + (f'shortcut = {json.dumps(str(c["shortcut"]))}   # "" turns the key off\n' if "shortcut" in c else ""))
 
 
 def sentences(text):

@@ -39,3 +39,32 @@ def test_reader_up_follows_the_listener(tmp_path):
 
 def test_plugin_dir_holds_the_reader():
     assert (cli.PLUGIN_DIR / "daemon" / "speakup.py").is_file()
+
+
+def test_parse_keys():
+    assert cli.parse_keys("SUPER + CTRL + SLASH") == (68, "SLASH")
+    assert cli.parse_keys("super+alt+r") == (72, "R")
+    import pytest
+    for bad in ("SUPER + CTRL", 'SUPER + "x"', "SUPER + ) + os.execute"):
+        with pytest.raises(ValueError):
+            cli.parse_keys(bad)
+
+
+def _bind(mm, key, desc):
+    return {"modmask": mm, "key": key, "description": desc}
+
+
+def test_plan_shortcut():
+    keys = "SUPER + CTRL + SLASH"
+    assert cli.plan_shortcut([], keys) == "bind"
+    assert cli.plan_shortcut([_bind(68, "SLASH", cli.SHORTCUT_DESC)], keys) == "rebind"
+    assert cli.plan_shortcut([_bind(68, "SLASH", "Read selection aloud")], keys) == "skip"   # v2 block
+    assert cli.plan_shortcut([_bind(68, "slash", "Something else")], keys) == "skip"        # user's own
+    assert cli.plan_shortcut([_bind(68, "V", "Clipboard")], keys) == "bind"
+
+
+def test_lua_bind_quotes_the_command():
+    lua = cli.lua_bind("SUPER + CTRL + SLASH")
+    assert lua.startswith('hl.bind("SUPER + CTRL + SLASH", hl.dsp.exec_cmd(')
+    assert f'description = "{cli.SHORTCUT_DESC}"' in lua
+    assert str(cli.PLUGIN_DIR / "bin" / "speakup") in lua and "python3 -I" in lua

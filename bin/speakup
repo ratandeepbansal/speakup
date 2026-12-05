@@ -6,8 +6,9 @@
   speakup stop | pause | state
   speakup voice [next|prev|F1..F5|M1..M5]
   speakup speed [+|-|0.7..2.0]
+  speakup shortcut apply | remove     (used by the overlay plugin)
 """
-import json, os, select, shutil, socket, subprocess, sys, time, tomllib
+import json, os, select, shlex, shutil, socket, subprocess, sys, time, tomllib
 from pathlib import Path
 
 # Everything runs from the plugin folder; the private-directory checks live beside the reader.
@@ -15,6 +16,11 @@ PLUGIN_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PLUGIN_DIR / "daemon"))
 import private_run  # noqa: E402
 
+CONF = os.path.expanduser("~/.config/speakup/config.toml")
+DEFAULT_SHORTCUT = "SUPER + CTRL + SLASH"
+SHORTCUT_DESC = "Read selection aloud (SpeakUp)"
+MODS = {"SHIFT": 1, "CAPS": 2, "CTRL": 4, "CONTROL": 4, "ALT": 8, "MOD2": 16, "MOD3": 32,
+        "SUPER": 64, "WIN": 64, "LOGO": 64, "MOD4": 64, "MOD5": 128}
 START_TIMEOUT = 90                # first run builds the environment and loads the model
 
 MAX_CHARS = 50_000
@@ -51,11 +57,74 @@ def paste(primary):
 
 def saved_settings():
     try:
-        with open(os.path.expanduser("~/.config/speakup/config.toml"), "rb") as f:
+        with open(CONF, "rb") as f:
             c = tomllib.load(f)
         return {k: c[k] for k in ("voice", "speed", "glow") if k in c}
     except Exception:
         return {}
+
+
+def configured_shortcut():
+    """The key combination from config.toml; "" turns the shortcut off."""
+    try:
+        with open(CONF, "rb") as f:
+            value = tomllib.load(f).get("shortcut", DEFAULT_SHORTCUT)
+        return value if isinstance(value, str) else DEFAULT_SHORTCUT
+    except (OSError, ValueError):
+        return DEFAULT_SHORTCUT
+
+
+def parse_keys(keys):
+    """'SUPER + CTRL + SLASH' -> (68, 'SLASH'). Only letters, digits and _ pass, so the
+    value can never break out of the Lua string it is placed in."""
+    parts = [p.strip() for p in keys.split("+")]
+    if not all(p and p.replace("_", "").isalnum() and p.isascii() for p in parts):
+        raise ValueError(f"not a key combination: {keys!r}")
+    mods, rest = 0, []
+    for p in parts:
+        if p.upper() in MODS:
+            mods |= MODS[p.upper()]
+        else:
+            rest.append(p)
+    if len(rest) != 1 or not mods:
+        raise ValueError(f"needs modifiers and exactly one key: {keys!r}")
+    return mods, rest[0].upper()
+
+
+def plan_shortcut(binds, keys):
+    """'bind' when the combination is free, 'rebind' when it is already ours, 'skip' otherwise."""
+    mods, key = parse_keys(keys)
+    taken = [b for b in binds if b.get("modmask") == mods and str(b.get("key", "")).upper() == key]
+    if not taken:
+        return "bind"
+    return "rebind" if all(b.get("description") == SHORTCUT_DESC for b in taken) else "skip"
+
+
+def lua_bind(keys):
+    parse_keys(keys)
+    cmd = "python3 -I " + shlex.quote(str(PLUGIN_DIR / "bin" / "speakup"))
+    lua_cmd = cmd.replace("\\", "\\\\").replace('"', '\\"')
+    return f'hl.bind("{keys}", hl.dsp.exec_cmd("{lua_cmd}"), {{ description = "{SHORTCUT_DESC}" }})'
+
+
+def shortcut(action):
+    """Add or remove the runtime Hyprland binding; never touches a binding that isn't ours."""
+    keys = configured_shortcut().strip()
+    if not keys:
+        action = "remove"
+        keys = DEFAULT_SHORTCUT
+    binds = json.loads(subprocess.run(["hyprctl", "binds", "-j"], capture_output=True,
+                                      text=True, timeout=5).stdout or "[]")
+    plan = plan_shortcut(binds, keys)
+    if action == "remove" or plan == "rebind":
+        if plan == "rebind":
+            subprocess.run(["hyprctl", "eval", f'hl.unbind("{keys}")'], capture_output=True, timeout=5)
+        if action == "remove":
+            return "removed" if plan == "rebind" else "nothing to remove"
+    if plan == "skip":
+        return f"{keys} is already bound; leaving it alone"
+    out = subprocess.run(["hyprctl", "eval", lua_bind(keys)], capture_output=True, text=True, timeout=5)
+    return f"bound {keys}" if out.stdout.strip() == "ok" else f"bind failed: {out.stdout.strip()}"
 
 
 def reader_up(sock):
@@ -117,6 +186,13 @@ def fail(title, body):
 
 
 def main(a):
+    if a[:1] == ["shortcut"]:
+        try:
+            print(shortcut(a[1] if len(a) > 1 else "apply"))
+            return 0
+        except (OSError, ValueError, subprocess.SubprocessError) as e:
+            print(f"shortcut: {e}", file=sys.stderr)
+            return 1
     try:
         run = private_run.runtime_dir()
     except private_run.NoPrivateDir as e:

@@ -35,3 +35,13 @@ def test_second_instance_is_refused(tmp_path):
     again = speakd.acquire_single_instance(tmp_path)
     assert again is not None
     os.close(again)
+
+
+def test_save_conf_keeps_the_shortcut(tmp_path, monkeypatch):
+    import tomllib
+    monkeypatch.setattr(speakd, "CONF", tmp_path / "config.toml")
+    c = dict(speakd.DEFAULTS, shortcut="SUPER + ALT + R")
+    speakd.save_conf(c)
+    assert tomllib.loads((tmp_path / "config.toml").read_text())["shortcut"] == "SUPER + ALT + R"
+    speakd.save_conf(dict(speakd.DEFAULTS))            # never set: no line written
+    assert "shortcut" not in tomllib.loads((tmp_path / "config.toml").read_text())

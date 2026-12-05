@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Effects
 import QtQuick.Shapes
 import Quickshell
+import Quickshell.Hyprland
 import Quickshell.Io
 import Quickshell.Wayland
 import qs.Commons
@@ -81,7 +82,24 @@ Item {
     if (root.status === "empty") emptyTimer.restart()
   }
 
-  function send(args) { Quickshell.execDetached(["speakup"].concat(args)) }
+  // Everything runs from the plugin folder: the client sits beside this file.
+  readonly property string client: decodeURIComponent(Qt.resolvedUrl("bin/speakup").toString().replace(/^file:\/\//, ""))
+  function send(args) { Quickshell.execDetached(["python3", "-I", root.client].concat(args)) }
+
+  // The shortcut is a runtime Hyprland binding: added here, never written to any file.
+  Component.onCompleted: send(["shortcut", "apply"])
+  Component.onDestruction: send(["shortcut", "remove"])
+  Timer {
+    id: rebindTimer
+    interval: 300                       // let the reload finish before binding again
+    onTriggered: root.send(["shortcut", "apply"])
+  }
+  Connections {
+    target: Hyprland
+    function onRawEvent(event) {
+      if (event && String(event.name) === "configreloaded") rebindTimer.restart()
+    }
+  }
 
   Timer {
     id: emptyTimer
