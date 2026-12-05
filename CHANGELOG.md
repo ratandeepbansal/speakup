@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.1.4
+
+- **Upgrade cleanup, nothing in the old environment is trusted:** the cleanup now carries its own list of every file SpeakUp 2.x's installer created (`tools/legacy-v2-venv.sha256`, generated from the released lockfile), and each file must match it byte for byte, ignoring only the folder's location. `RECORD` files no longer vouch for anything; they're checked like every other file. Only regular files are read, without following links or waiting, so a pipe or device can't stall the cleanup. Compiled `.pyc` files must belong to a verified source file. Anything else means the folder is moved aside, not deleted.
+
 ## 3.1.3
 
 - **Upgrade cleanup, package provenance:** only the packages a released SpeakUp installed are trusted: the exact name and version from every 1.x/2.x `requirements.lock`, now listed in `tools/legacy-v2-packages.txt`. A package you added, or a different version of a known one, vouches for nothing, even if its own hashes are consistent. Its files count as unverified, so the old folder is moved aside instead of deleted.

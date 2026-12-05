@@ -5,7 +5,7 @@ Every item is checked against legacy-v2.sha256 (each file as a released version 
 before it is stopped or deleted. Anything that doesn't match, such as a replacement unit, a
 symlink or extra files in the data folder, is left alone and reported.
 """
-import base64, hashlib, os, re, time, shutil, stat, subprocess, sys
+import hashlib, os, re, time, shutil, stat, subprocess, sys
 from pathlib import Path
 
 MANIFEST = Path(__file__).resolve().with_name("legacy-v2.sha256")
@@ -76,84 +76,135 @@ GENERATED = {"pyvenv.cfg", ".gitignore", "CACHEDIR.TAG", ".lock", "bin/activate_
 PY_LINK = re.compile(r"bin/python(3(\.\d+)?)?")
 
 
-PACKAGES = Path(__file__).resolve().with_name("legacy-v2-packages.txt")
+VENV_MANIFEST = Path(__file__).resolve().with_name("legacy-v2-venv.sha256")
+VENV_TOKEN = b"@VENV@"
+PYC_312 = re.compile(r"(?P<stem>[^/.]+)\.cpython-312(\.opt-[12])?\.pyc")
+MAGIC_312 = b"\xcb\r\r\n"
+PYVENV_KEYS = {"home", "implementation", "uv", "version_info", "include-system-site-packages",
+               "prompt", "version"}
 
 
-def _norm(name):
-    return re.sub(r"[-_.]+", "-", name).lower()
+def normalize(rel, data, venv):
+    """File content with the environment's own location taken out, so a file can be compared
+    with the one SpeakUp 2.x's installer created anywhere. A RECORD loses its bin/ lines: they
+    hold hashes of scripts whose first line names the environment's location."""
+    data = data.replace(os.fsencode(str(venv)), VENV_TOKEN)
+    if rel.endswith(".dist-info/RECORD"):
+        data = b"".join(l for l in data.splitlines(True) if not l.startswith(b"../../../bin/"))
+    return data
 
 
-def legacy_packages():
-    """(normalized name, version) of every package a released SpeakUp installed."""
-    out = set()
-    for line in PACKAGES.read_text().splitlines():
-        if "==" in line and not line.startswith("#"):
-            name, version = line.strip().split("==", 1)
-            out.add((_norm(name), version))
-    return out
+def _read_regular(path, limit):
+    """The bytes of a regular file of at most `limit` bytes, or None. Never follows a link and
+    never blocks: a FIFO, socket or device is refused before anything is read."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > limit:
+            return None
+        with os.fdopen(fd, "rb", closefd=False) as f:
+            data = f.read(limit + 1)
+        return data if len(data) <= limit else None
+    finally:
+        os.close(fd)
 
 
-def _record_hashes(venv):
-    """Every installed file as its package's RECORD lists it: venv-relative path -> sha256 hex
-    ("" for the RECORD file itself, which can't list its own hash). Only packages a released
-    SpeakUp installed are trusted; another package's RECORD vouches for nothing, so its files
-    stay unverified however consistent its own hashes are."""
-    out, allowed = {}, legacy_packages()
-    for record in venv.glob("lib/python3.*/site-packages/*.dist-info/RECORD"):
-        name, _, version = record.parent.name[:-len(".dist-info")].rpartition("-")
-        if (_norm(name), version) not in allowed:
-            continue
-        site = record.parent.parent
-        for line in record.read_text(errors="replace").splitlines():
-            parts = line.rsplit(",", 2)
-            if len(parts) != 3 or not parts[0]:
+def build_manifest(venv):
+    """The manifest text for an environment (used to generate legacy-v2-venv.sha256)."""
+    venv, lines = Path(venv), []
+    for root, dirs, files in os.walk(venv):
+        dirs.sort()
+        for f in sorted(files):
+            path = os.path.join(root, f)
+            rel = os.path.relpath(path, venv)
+            if os.path.islink(path) or "__pycache__" in rel.split(os.sep) or rel == "pyvenv.cfg":
                 continue
-            rel = os.path.relpath(os.path.normpath(site / parts[0]), venv)
-            digest = ""
-            if parts[1].startswith("sha256="):
-                b64 = parts[1][7:]
-                digest = base64.urlsafe_b64decode(b64 + "=" * (-len(b64) % 4)).hex()
-            out[rel] = digest
+            data = normalize(rel, Path(path).read_bytes(), venv)
+            lines.append(f"{hashlib.sha256(data).hexdigest()} {len(data)} {rel}")
+    return "\n".join(lines) + "\n"
+
+
+def venv_manifest():
+    """venv-relative path -> (normalized size, sha256) of every file the 2.x installer made."""
+    out = {}
+    for line in VENV_MANIFEST.read_text().splitlines():
+        if line and not line.startswith("#"):
+            digest, size, rel = line.split(" ", 2)
+            out[rel] = (int(size), digest)
     return out
+
+
+def _pyvenv_ok(path):
+    data = _read_regular(path, 1024)
+    if data is None:
+        return False
+    for line in data.decode("utf-8", "replace").splitlines():
+        if line.strip() and line.partition("=")[0].strip() not in PYVENV_KEYS:
+            return False
+    return True
 
 
 def unverified_files(venv):
-    """Files in the environment that its packages' RECORDs (with matching SHA-256) and uv's
-    own generated files don't account for. Empty means everything is SpeakUp's install."""
-    venv, records, bad = Path(venv), _record_hashes(Path(venv)), []
+    """Everything in the environment that isn't, byte for byte, what SpeakUp 2.x's installer
+    created (legacy-v2-venv.sha256). Nothing inside the environment is trusted to say what
+    belongs there, RECORD files included. Empty means it is exactly SpeakUp's install."""
+    venv, known, bad = Path(venv), venv_manifest(), []
+    verified = set()
 
-    def recorded(rel):
-        digest = records.get(rel)
-        if digest is None:
+    def matches(rel):
+        size, digest = known[rel]
+        slack = len(os.fsencode(str(venv))) * 64          # room for the location, put back
+        data = _read_regular(venv / rel, size + slack)
+        if data is None:
             return False
-        path = venv / rel
-        if digest == "":
-            return rel.endswith(".dist-info/RECORD")
-        return hashlib.sha256(path.read_bytes()).hexdigest() == digest
+        data = normalize(rel, data, venv)
+        return len(data) == size and hashlib.sha256(data).hexdigest() == digest
 
+    pycs = []
     for root, dirs, files in os.walk(venv):
         for d in list(dirs):
-            if os.path.islink(os.path.join(root, d)):
+            full = os.path.join(root, d)
+            rel = os.path.relpath(full, venv)
+            if os.path.islink(full):
                 dirs.remove(d)
-                rel = os.path.relpath(os.path.join(root, d), venv)
-                if rel != "lib64":
+                if not (rel == "lib64" and os.readlink(full) == "lib"):
                     bad.append(rel)
         for f in files:
-            path = os.path.join(root, f)
-            rel = os.path.relpath(path, venv)
-            if os.path.islink(path):
-                ok = bool(PY_LINK.fullmatch(rel))
-            elif rel in GENERATED:
-                ok = True
-            elif rel in records:
-                ok = recorded(rel)
-            elif os.path.basename(root) == "__pycache__" and f.endswith(".pyc"):
-                src = os.path.join(os.path.dirname(os.path.dirname(rel)), f.split(".")[0] + ".py")
-                ok = src in records and recorded(src)
+            full = os.path.join(root, f)
+            rel = os.path.relpath(full, venv)
+            mode = os.lstat(full).st_mode
+            if stat.S_ISLNK(mode):
+                ok = rel == "bin/python" or (rel in ("bin/python3", "bin/python3.12")
+                                             and os.readlink(full) == "python")
+            elif not stat.S_ISREG(mode):
+                ok = False
+            elif rel == "pyvenv.cfg":
+                ok = _pyvenv_ok(full)
+            elif rel in known:
+                ok = matches(rel)
+                if ok:
+                    verified.add(rel)
+            elif os.path.basename(root) == "__pycache__" and PYC_312.fullmatch(f):
+                pycs.append(rel)
+                continue
             else:
                 ok = False
             if not ok:
                 bad.append(rel)
+    for rel in pycs:          # compiled at run time: only next to a verified source, for it
+        src = os.path.join(os.path.dirname(os.path.dirname(rel)),
+                           PYC_312.fullmatch(os.path.basename(rel))["stem"] + ".py")
+        ok = False
+        if src in verified:
+            size = known[src][0]
+            data = _read_regular(venv / rel, 4 * size + 65536)
+            ok = (data is not None and len(data) >= 16 and data[:4] == MAGIC_312
+                  and int.from_bytes(data[12:16], "little") == size)
+        if not ok:
+            bad.append(rel)
     return sorted(bad)
 
 

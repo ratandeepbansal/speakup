@@ -11,6 +11,17 @@ def released(path, commit="e444a80"):
                           capture_output=True, check=True).stdout
 
 
+import pytest as _pt
+
+SHIPPED = c2.VENV_MANIFEST
+
+
+@_pt.fixture(autouse=True)
+def _shipped_manifest():
+    yield
+    c2.VENV_MANIFEST = SHIPPED
+
+
 def legacy_home(tmp_path):
     units = tmp_path / ".config/systemd/user"; units.mkdir(parents=True)
     (units / "speakup.socket").write_bytes(released("systemd/speakup.socket"))
@@ -20,12 +31,11 @@ def legacy_home(tmp_path):
     data = tmp_path / ".local/share/speakup"
     site = data / "venv/lib/python3.12/site-packages/supertonic"; site.mkdir(parents=True)
     (site / "__init__.py").write_text("")
-    import base64, hashlib                       # a RECORD that vouches for it, as pip/uv write
-    digest = base64.urlsafe_b64encode(hashlib.sha256(b"").digest()).rstrip(b"=").decode()
     rec = site.parent / "supertonic-1.3.1.dist-info"; rec.mkdir()
-    (rec / "RECORD").write_text(f"supertonic/__init__.py,sha256={digest},0\n"
-                                "supertonic-1.3.1.dist-info/RECORD,,\n")
+    (rec / "RECORD").write_text("supertonic/__init__.py,,\n")
     (data / "venv/bin").mkdir(); (data / "venv/pyvenv.cfg").write_text("home = /usr/bin\n")
+    m = tmp_path / "venv-manifest.sha256"           # this test's stand-in for the shipped list
+    m.write_text(c2.build_manifest(data / "venv")); c2.VENV_MANIFEST = m
     (data / "speakup.py").write_bytes(released("daemon/speakup.py"))
     (data / "private_run.py").write_bytes(released("daemon/private_run.py"))
     return tmp_path
@@ -189,35 +199,92 @@ def test_unit_loaded_from_elsewhere_keeps_the_reader_folder(tmp_path):
     assert (home / ".local/share/speakup").exists()
 
 
-import shutil as _sh, pytest as _pt
+
+import os, signal, shutil as _sh
 
 
 @_pt.fixture(scope="module")
 def real_venv(tmp_path_factory):
-    """A genuine uv environment (from uv's local cache), to check RECORD verification on."""
+    """A genuine uv environment (from uv's local cache) and its manifest."""
     v = tmp_path_factory.mktemp("rv") / "venv"
     if subprocess.run(["uv", "venv", "-q", "-p", "3.12", str(v)]).returncode != 0:
         _pt.skip("uv venv unavailable")
-    env = dict(__import__("os").environ, VIRTUAL_ENV=str(v))
-    if subprocess.run(["uv", "pip", "install", "-q", "--offline", "idna"], env=env).returncode != 0:
+    env = dict(os.environ, VIRTUAL_ENV=str(v))
+    if subprocess.run(["uv", "pip", "install", "-q", "--offline", "idna"], env=env).returncode:
         _pt.skip("idna not in uv's cache")
-    return v
+    subprocess.run([str(v / "bin/python"), "-c", "import idna"], check=True)   # makes .pyc files
+    m = v.parent / "m.sha256"; m.write_text(c2.build_manifest(v))
+    return v, m
 
 
-def test_untouched_environment_verifies(real_venv):
-    assert c2.unverified_files(real_venv) == []
+def _copy(real_venv, tmp_path):
+    v = tmp_path / "elsewhere" / "venv"; _sh.copytree(real_venv[0], v.parent / "x", symlinks=True)
+    (v.parent / "x").rename(v)               # a different location, as on another machine
+    for f in v.rglob("*"):                   # put the new location where the old one was
+        if f.is_file() and not f.is_symlink():
+            b = f.read_bytes(); n = b.replace(os.fsencode(str(real_venv[0])), os.fsencode(str(v)))
+            if n != b: f.write_bytes(n)
+    c2.VENV_MANIFEST = real_venv[1]
+    return v, next(v.glob("lib/python3.*/site-packages"))
+
+
+def test_untouched_environment_verifies_at_any_location(real_venv, tmp_path):
+    v, _ = _copy(real_venv, tmp_path)
+    assert c2.unverified_files(v) == []
 
 
 def test_files_added_or_changed_inside_the_environment_are_found(real_venv, tmp_path):
-    v = tmp_path / "venv"; _sh.copytree(real_venv, v, symlinks=True)
-    site = next(v.glob("lib/python3.*/site-packages"))
+    v, site = _copy(real_venv, tmp_path)
     (site / "notes.txt").write_text("mine")
     (v / "share").mkdir(); (v / "share" / "keep.md").write_text("mine")
     (site / "idna" / "core.py").write_text("# edited")
     found = c2.unverified_files(v)
-    assert any(p.endswith("notes.txt") for p in found)
-    assert any(p.endswith("keep.md") for p in found)
-    assert any(p.endswith("idna/core.py") for p in found)
+    assert {"lib/python3.12/site-packages/notes.txt", "share/keep.md",
+            "lib/python3.12/site-packages/idna/core.py"} <= set(found)
+
+
+def test_an_edited_record_vouches_for_nothing(real_venv, tmp_path):
+    import base64, hashlib
+    v, site = _copy(real_venv, tmp_path)
+    (site / "idna" / "mine.py").write_bytes(b"x = 1\n")
+    d = base64.urlsafe_b64encode(hashlib.sha256(b"x = 1\n").digest()).rstrip(b"=").decode()
+    rec = next(site.glob("idna-*.dist-info")) / "RECORD"
+    rec.write_text(rec.read_text() + f"idna/mine.py,sha256={d},6\n")
+    found = c2.unverified_files(v)
+    assert "lib/python3.12/site-packages/idna/mine.py" in found
+    assert str(rec.relative_to(v)) in found
+
+
+def test_a_user_package_with_a_valid_record_is_not_trusted(real_venv, tmp_path):
+    v, site = _copy(real_venv, tmp_path)
+    (site / "userpkg").mkdir(); (site / "userpkg/__init__.py").write_text("x = 1\n")
+    di = site / "userpkg-1.0.dist-info"; di.mkdir()
+    (di / "RECORD").write_text("userpkg/__init__.py,,\nuserpkg-1.0.dist-info/RECORD,,\n")
+    found = c2.unverified_files(v)
+    assert "lib/python3.12/site-packages/userpkg/__init__.py" in found
+
+
+def test_special_files_are_refused_without_blocking(real_venv, tmp_path):
+    v, site = _copy(real_venv, tmp_path)
+    rec = next(site.glob("idna-*.dist-info")) / "RECORD"
+    rec.unlink(); os.mkfifo(rec)                       # opening it for reading would block
+    os.mkfifo(site / "pipe")
+    signal.alarm(10)
+    try:
+        found = c2.unverified_files(v)
+    finally:
+        signal.alarm(0)
+    assert str(rec.relative_to(v)) in found and "lib/python3.12/site-packages/pipe" in found
+
+
+def test_oversized_and_forged_pyc_files_are_refused(real_venv, tmp_path):
+    v, site = _copy(real_venv, tmp_path)
+    pyc = next((site / "idna" / "__pycache__").glob("core.cpython-312.pyc"))
+    pyc.write_bytes(b"not a pyc at all")
+    (site / "idna/__pycache__/mine.cpython-312.pyc").write_bytes(pyc.read_bytes())
+    found = c2.unverified_files(v)
+    assert str(pyc.relative_to(v)) in found
+    assert "lib/python3.12/site-packages/idna/__pycache__/mine.cpython-312.pyc" in found
 
 
 def test_unverifiable_environment_is_moved_aside_not_deleted(tmp_path):
@@ -231,23 +298,8 @@ def test_unverifiable_environment_is_moved_aside_not_deleted(tmp_path):
     assert any(str(kept[0]) in line for line in report)
 
 
-def _fake_package(site, name, version, files):
-    import base64, hashlib
-    di = site / f"{name}-{version}.dist-info"; di.mkdir()
-    lines = []
-    for rel, data in files.items():
-        (site / rel).parent.mkdir(parents=True, exist_ok=True); (site / rel).write_bytes(data)
-        d = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode()
-        lines.append(f"{rel},sha256={d},{len(data)}")
-    (di / "RECORD").write_text("\n".join(lines + [f"{di.name}/RECORD,,"]) + "\n")
-
-
-def test_packages_speakup_never_shipped_are_not_trusted(real_venv, tmp_path):
-    v = tmp_path / "venv"; _sh.copytree(real_venv, v, symlinks=True)
-    site = next(v.glob("lib/python3.*/site-packages"))
-    _fake_package(site, "userpkg", "1.0", {"userpkg/__init__.py": b"x = 1\n"})      # valid RECORD
-    _fake_package(site, "numpy", "0.0.1", {"numpy_fake/core.py": b"y = 2\n"})       # wrong version
-    found = c2.unverified_files(v)
-    assert any("userpkg/__init__.py" in p for p in found)
-    assert any("numpy_fake/core.py" in p for p in found)
-    assert c2.unverified_files(real_venv) == []          # idna 3.21 is a shipped package
+def test_shipped_manifest_lists_the_released_reader_environment():
+    m = c2.venv_manifest()
+    assert "lib/python3.12/site-packages/supertonic/__init__.py" in m
+    assert "lib/python3.12/site-packages/supertonic-1.3.1.dist-info/RECORD" in m
+    assert len(m) > 2000
