@@ -13,7 +13,7 @@ Listens on $XDG_RUNTIME_DIR/speakup.sock for one-line JSON commands:
   {"cmd":"speed","value":"+"|"-"|1.1} {"cmd":"state"}
 Publishes its state to the overlay through $XDG_RUNTIME_DIR/speakup-state.json (mode 0600).
 """
-import fcntl, json, os, re, signal, socket, subprocess, sys, tempfile, threading, time, tomllib, wave
+import fcntl, hashlib, json, os, re, signal, socket, subprocess, sys, tempfile, threading, time, tomllib, wave
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # run with -I: find our own module
@@ -81,6 +81,60 @@ def sentences(text):
     return out
 
 
+# The model is checked file by file against model.sha256 (pinned to one Hugging Face
+# revision) before anything is loaded: an existing cache is reused only if it matches.
+MODEL_MANIFEST = Path(__file__).resolve().with_name("model.sha256")
+MODEL_DIRS = [Path.home() / ".cache" / "supertonic3",          # shared with other Supertonic users
+              Path.home() / ".cache" / "speakup" / "model"]    # SpeakUp's own pinned download
+
+
+def load_manifest():
+    out = {}
+    for line in MODEL_MANIFEST.read_text().splitlines():
+        if line.strip() and not line.startswith("#"):
+            digest, rel = line.split(None, 1)
+            out[rel.strip()] = digest
+    return out
+
+
+def model_problems(model_dir, manifest):
+    """Files that are missing or don't match their recorded SHA-256."""
+    bad = []
+    for rel, digest in manifest.items():
+        h = hashlib.sha256()
+        try:
+            with open(Path(model_dir) / rel, "rb") as f:
+                for block in iter(lambda: f.read(1 << 20), b""):
+                    h.update(block)
+        except OSError:
+            bad.append(rel); continue
+        if h.hexdigest() != digest:
+            bad.append(rel)
+    return bad
+
+
+def _download(model_dir):
+    for var in ("SUPERTONIC_MODEL_REPO", "SUPERTONIC_MODEL_REVISION", "SUPERTONIC_CACHE_DIR"):
+        os.environ.pop(var, None)       # always the default repo at the pinned revision
+    from supertonic.loader import download_model
+    Path(model_dir).parent.mkdir(parents=True, exist_ok=True)
+    download_model(model_dir)
+
+
+def verified_model_dir(download=_download):
+    manifest = load_manifest()
+    for d in MODEL_DIRS:
+        if not model_problems(d, manifest):
+            return d
+    own = MODEL_DIRS[-1]
+    print("model cache doesn't match model.sha256; downloading the pinned revision", flush=True)
+    download(own)
+    bad = model_problems(own, manifest)
+    if bad:
+        raise RuntimeError(f"downloaded model doesn't match model.sha256: {', '.join(bad)}")
+    return own
+
+
 def acquire_single_instance(run_dir):
     """Hold an exclusive lock so only one reader runs; None if another has it."""
     fd = os.open(Path(run_dir) / "speakup.lock", os.O_RDWR | os.O_CREAT, 0o600)
@@ -108,7 +162,7 @@ class Daemon:
         self.conf = load_conf()
         print("loading model…", flush=True)
         from supertonic import TTS
-        self.tts = TTS(auto_download=True)
+        self.tts = TTS(model_dir=str(verified_model_dir()), auto_download=False)
         self.styles = {}
         self.lock = threading.Lock()
         self.plock = threading.Lock()  # starting playback and stopping agree on the job
@@ -146,9 +200,14 @@ class Daemon:
         pad = np.zeros(int(0.25 * self.tts.sample_rate), dtype=np.float32)  # pw-play can clip the last instant
         pcm = (np.clip(np.concatenate([wav.reshape(-1), pad]), -1, 1) * 32767).astype("<i2")
         f = tempfile.NamedTemporaryFile(prefix="speakup-", suffix=".wav", dir=RUN, delete=False)
-        with wave.open(f, "wb") as w:
-            w.setnchannels(1); w.setsampwidth(2); w.setframerate(self.tts.sample_rate)
-            w.writeframes(pcm.tobytes())
+        try:
+            with wave.open(f, "wb") as w:
+                w.setnchannels(1); w.setsampwidth(2); w.setframerate(self.tts.sample_rate)
+                w.writeframes(pcm.tobytes())
+        except BaseException:
+            f.close()
+            os.unlink(f.name)               # never leave a half-written file behind
+            raise
         return f.name, len(pcm) / self.tts.sample_rate
 
     def run(self, text, gen):
@@ -162,8 +221,17 @@ class Daemon:
                 parts[0:1] = [parts[0][:k].strip(), parts[0][k:].strip()]
         ready = {}                 # index -> (path, seconds)
         cv = threading.Condition()
+        failed = []                # set by the producer if synthesis or writing fails
 
         def producer():
+            try:
+                produce()
+            except Exception as e:  # tell playback instead of leaving it waiting
+                print("synthesis failed:", e, flush=True)
+                with cv:
+                    failed.append(e); cv.notify_all()
+
+        def produce():
             for i, s in enumerate(parts):
                 with cv:   # stay at most AHEAD chunks ahead, and idle while paused
                     while gen == self.gen and (len(ready) >= AHEAD or self.paused):
@@ -181,9 +249,10 @@ class Daemon:
         self.push(status="loading", text=parts[0], index=0, count=len(parts), duration=0, started=0)
         for i, s in enumerate(parts):
             with cv:
-                while i not in ready and gen == self.gen:
+                while i not in ready and gen == self.gen and not failed:
                     cv.wait(0.1)
-            if gen != self.gen:
+                stalled = i not in ready
+            if gen != self.gen or stalled:
                 break
             with cv:
                 path, secs = ready.pop(i)
@@ -206,6 +275,12 @@ class Daemon:
         if gen == self.gen:
             self.player = None
             self.push(status="idle", text="")
+            if failed:
+                try:
+                    subprocess.run(["notify-send", "-a", "SpeakUp", "SpeakUp stopped reading",
+                                    f"Couldn't render speech: {failed[0]}"], check=False, timeout=5)
+                except (OSError, subprocess.SubprocessError):
+                    pass
 
     def stop(self):
         with self.plock:

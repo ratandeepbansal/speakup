@@ -45,3 +45,41 @@ def test_save_conf_keeps_the_shortcut(tmp_path, monkeypatch):
     assert tomllib.loads((tmp_path / "config.toml").read_text())["shortcut"] == "SUPER + ALT + R"
     speakd.save_conf(dict(speakd.DEFAULTS))            # never set: no line written
     assert "shortcut" not in tomllib.loads((tmp_path / "config.toml").read_text())
+
+
+def _model(tmp, files):
+    import hashlib
+    for rel, data in files.items():
+        (tmp / rel).parent.mkdir(parents=True, exist_ok=True); (tmp / rel).write_bytes(data)
+    return {rel: hashlib.sha256(data).hexdigest() for rel, data in files.items()}
+
+
+def test_manifest_covers_every_loaded_file():
+    m = speakd.load_manifest()
+    assert {"onnx/vocoder.onnx", "onnx/text_encoder.onnx", "onnx/duration_predictor.onnx",
+            "onnx/vector_estimator.onnx", "onnx/tts.json", "onnx/unicode_indexer.json",
+            "voice_styles/M3.json"} <= set(m)
+    assert all(len(h) == 64 for h in m.values())
+
+
+def test_model_problems_finds_changed_and_missing_files(tmp_path):
+    m = _model(tmp_path, {"onnx/a.onnx": b"good", "onnx/b.json": b"{}"})
+    assert speakd.model_problems(tmp_path, m) == []
+    (tmp_path / "onnx/a.onnx").write_bytes(b"swapped")
+    (tmp_path / "onnx/b.json").unlink()
+    assert sorted(speakd.model_problems(tmp_path, m)) == ["onnx/a.onnx", "onnx/b.json"]
+
+
+def test_unverified_cache_is_never_loaded(tmp_path, monkeypatch):
+    legacy, own = tmp_path / "supertonic3", tmp_path / "own"
+    m = _model(legacy, {"onnx/a.onnx": b"good"})
+    monkeypatch.setattr(speakd, "load_manifest", lambda: m)
+    monkeypatch.setattr(speakd, "MODEL_DIRS", [legacy, own])
+    assert speakd.verified_model_dir(download=lambda d: None) == legacy     # reused when it matches
+    (legacy / "onnx/a.onnx").write_bytes(b"tampered")
+    got = speakd.verified_model_dir(download=lambda d: _model(d, {"onnx/a.onnx": b"good"}))
+    assert got == own                                                        # fresh pinned download
+    import pytest
+    (own / "onnx/a.onnx").write_bytes(b"tampered")
+    with pytest.raises(RuntimeError):
+        speakd.verified_model_dir(download=lambda d: _model(d, {"onnx/a.onnx": b"still bad"}))

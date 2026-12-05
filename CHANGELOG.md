@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.0.3
+
+- **Model integrity:** before loading, the reader checks every model file it uses (ONNX models, configs, voices) against `daemon/model.sha256`, which is pinned to the Hugging Face revision Supertonic 1.3.1 downloads. An existing `~/.cache/supertonic3` is reused only if every file matches. Otherwise the reader downloads that revision into `~/.cache/speakup/model`, checks it again, and refuses to load anything that still doesn't match. This adds about a second to a cold start.
+- **Upgrade cleanup:** `tools/cleanup-v2.sh` stops and removes each old unit, the old command and the old data folder only if they match a released SpeakUp version (`tools/legacy-v2.sha256`). Replacement units, symlinks and folders holding anything SpeakUp didn't install are left alone and reported.
+- **Reading errors:** if rendering or writing a sentence fails, playback stops, the bar returns to idle, the reader is no longer busy, and a notification says why. A half-written audio file is deleted.
+
 ## 3.0.2
 
 - **Shortcut:** when every binding on the key combination is SpeakUp's own (checked under the lock), applying the shortcut clears them before binding, so disabled handles from earlier shell restarts don't pile up. A combination that holds anyone else's binding is still left untouched.

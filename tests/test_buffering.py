@@ -128,3 +128,38 @@ def test_stalled_client_does_not_delay_other_requests(tmp_path, monkeypatch):
     assert c.makefile().readline().strip()
     assert time.monotonic() - t < 1.0
     stalled.close()
+
+
+def test_synthesis_error_ends_the_read(tmp_path, monkeypatch):
+    d = make_daemon(tmp_path, monkeypatch, [0])
+    good, calls = d.synth, [0]
+    def flaky(text, fast=False):
+        calls[0] += 1
+        if calls[0] == 3:
+            raise OSError("disk full")
+        return good(text, fast)
+    d.synth = flaky
+    notes = []
+    monkeypatch.setattr(speakup.subprocess, "run", lambda args, **k: notes.append(args))
+    t = threading.Thread(target=d.run, args=(TEXT, d.gen), daemon=True); t.start()
+    t.join(5)
+    assert notes and "disk full" in notes[0][-1]    # the user is told why it stopped
+    assert not t.is_alive()                         # playback didn't wait forever
+    assert d.state["status"] == "idle" and not d.busy()
+    assert list(tmp_path.glob("speakup-*.wav")) == []
+
+
+def test_synth_removes_its_file_when_writing_fails(tmp_path, monkeypatch):
+    import numpy as np
+    monkeypatch.setattr(speakup, "RUN", tmp_path)
+    d = speakup.Daemon.__new__(speakup.Daemon)
+    d.conf = dict(speakup.DEFAULTS); d.lock = threading.Lock(); d.styles = {"F1": None}
+    class TTS:
+        sample_rate = 44100
+        def synthesize(self, *a, **k): return np.zeros(10, dtype=np.float32), 0.1
+    d.tts = TTS()
+    monkeypatch.setattr(speakup.wave, "open", lambda *a: (_ for _ in ()).throw(OSError("disk full")))
+    import pytest
+    with pytest.raises(OSError):
+        d.synth("hi")
+    assert list(tmp_path.glob("speakup-*.wav")) == []

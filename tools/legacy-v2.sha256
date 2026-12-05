@@ -1,0 +1,14 @@
+# SHA-256 of every file SpeakUp 1.x/2.x installed, from each commit up to v2.2.2 (e444a80).
+# tools/cleanup_v2.py removes a file only when it matches one of these.
+01aa07db78725de8a44de7614a73db64f48432cb3d14d862ffdb96d3a4b9a45a  data:speakup.py
+153da5925df91fcba501bd504897b9a21b2b314c11a5e83188f8464c6e8bc353  data:speakup.py
+1bcf5d966f9134be63d525ac4aa82f8cdb436db784d89c44fbabccb736e71a15  cli
+1d7ce2edcd1443fbd402db38fb8fac2a842227b5be6df324b765dd1e262b69a2  data:speakup.py
+33db544b6f54f82b8240e1fc2fb2dcff1d39e1ac0e81c3e9e0d2c344848ec9b9  cli
+873f00ae0ef28a9bcbb1ff39aaf35a10db46f4ed0be15767e204837eb56d779f  cli
+b89db66cf2679702789107703db8ffda77e9c721a44db02954bf79e121056672  cli
+bb86c0487c81f9a52461a0212ebcd82541dc253c2be29a0fe9ff5c1dbfdb0a24  unit:speakup.socket
+bc2c5efad1028f22d04b556f5b81412e27052b3a4234ecb4062cd015cca112a3  data:private_run.py
+d62fad02c8ba3d8a2fb49a196109452402336ec92182a89518126d67b714594d  unit:speakup.service
+dd1a3b26f9c6d303c2d68efccb93db0662c580da12519eb34cb6562ceab731c3  cli
+fbf8596cb3d23e09e9cbde072ffdd25c8aff93b345504327d03bffe983e7912b  data:speakup.py

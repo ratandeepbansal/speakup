@@ -72,6 +72,7 @@ Your voice and speed are remembered between reads. Settings are saved in `~/.con
 - **Private hand-off:** text passes from the reader to the bar through a file only you can read (`$XDG_RUNTIME_DIR/speakup-state.json`, mode 0600). It never appears in command-line arguments other programs can list. SpeakUp refuses to run if that folder isn't private to you, and never falls back to `/tmp`.
 - **Limits:** one request holds up to 50,000 characters. The reader prepares at most three sentences of audio ahead and stops working while paused, so a long article never fills memory.
 - **Pinned dependencies:** the reader always runs as `uv run --frozen --script`, which installs only the exact versions in `daemon/speakup.py.lock` and checks every download against its recorded hash.
+- **Verified model:** before loading, every model file is checked against `daemon/model.sha256` (one pinned Hugging Face revision). A cache that doesn't match is never loaded.
 
 ## Uninstall
 
