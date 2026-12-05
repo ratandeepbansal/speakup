@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.2.1
+
+- **Uninstall:** every outcome after the swap is reported with where each version of the file now is. If putting a concurrent save back fails, the displaced file gets a visible name (`bindings.lua.speakup-recovered.<time>`). The message then says that the shortcut was removed, what the active file holds, and where the save is (exit code 4). The helper prints its own messages, so the uninstaller can't misreport the outcome.
+
 ## 2.2.0
 
 - **Shortcut:** while reading, the shortcut stops at once without reading the selection. The selection read has a 2-second limit as well as its size cap.

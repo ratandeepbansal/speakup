@@ -12,15 +12,10 @@ rm -rf "$HOME/.local/share/speakup"
 if [[ -n ${XDG_RUNTIME_DIR:-} ]]; then rm -f "$XDG_RUNTIME_DIR/speakup-state.json"; fi
 
 # Remove the shortcut only when exactly one intact, unedited block exists.
+# The helper prints what happened and where every version of the file is.
 if [[ -f $BINDINGS ]]; then
   rc=0; python3 "$HERE/tools/remove_block.py" "$BINDINGS" || rc=$?
-  case $rc in
-    0) hyprctl reload >/dev/null 2>&1 || true
-       echo "Removed the Super + Ctrl + / shortcut (backup kept next to $BINDINGS)." ;;
-    1) echo "The SpeakUp block in $BINDINGS was edited or is incomplete, so it was left alone."
-       echo "Remove the lines between '-- >>> speakup' and '-- <<< speakup' yourself." ;;
-    3) echo "$BINDINGS changed while uninstalling, so it was left alone. Run this again." ;;
-  esac
+  if [[ $rc == 0 || $rc == 4 ]]; then hyprctl reload >/dev/null 2>&1 || true; fi
 fi
 
 a=""

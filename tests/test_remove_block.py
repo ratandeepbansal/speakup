@@ -3,6 +3,7 @@ from pathlib import Path
 import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from remove_block import remove_block, replace_if_unchanged
+import remove_block as rb
 
 BIND = 'o.bind("SUPER + CTRL + SLASH", "Read selection aloud", "/home/me/.local/bin/speakup")'
 BLOCK = f"-- >>> speakup\n{BIND}\n-- <<< speakup"
@@ -38,7 +39,8 @@ def test_a_save_made_just_before_the_swap_is_put_back(tmp_path):
     saved = original + 'o.bind("SUPER + J", "Saved meanwhile", "x")\n'
     def concurrent_save():                        # an editor saves by renaming over the file
         t = tmp_path / ".editor-tmp"; t.write_text(saved); os.replace(t, f)
-    assert replace_if_unchanged(str(f), original, new, _before_swap=concurrent_save) == "kept"
+    out = replace_if_unchanged(str(f), original, new, _before_swap=concurrent_save)
+    assert out.code == 3 and "back in place" in out.message
     assert f.read_text() == saved
     assert sorted(p.name for p in tmp_path.iterdir()) == ["bindings.lua"]   # no staging leftovers
 
@@ -47,7 +49,52 @@ def test_replacement_keeps_displaced_file_as_backup_and_keeps_mode(tmp_path):
     f = tmp_path / "bindings.lua"
     original = f"a\n\n{BLOCK}\n"
     f.write_text(original); os.chmod(f, 0o640)
-    assert replace_if_unchanged(str(f), original, remove_block(original)) == "replaced"
+    out = replace_if_unchanged(str(f), original, remove_block(original))
+    assert out.code == 0 and out.kept_at and ".bak." in out.kept_at
     assert f.read_text() == "a\n" and f.stat().st_mode & 0o777 == 0o640
     backups = [p for p in tmp_path.iterdir() if p.name.startswith("bindings.lua.bak.")]
     assert len(backups) == 1 and backups[0].read_text() == original
+
+
+def test_failed_rollback_reports_where_the_save_is(tmp_path, monkeypatch):
+    f = tmp_path / "bindings.lua"
+    original = f"a\n\n{BLOCK}\n"
+    f.write_text(original)
+    new = remove_block(original)
+    saved = original + 'o.bind("SUPER + J", "Saved meanwhile", "x")\n'
+    def concurrent_save():
+        t = tmp_path / ".editor-tmp"; t.write_text(saved); os.replace(t, f)
+    real, calls = rb.exchange, []
+    def exchange_then_fail(a, b):
+        calls.append(1)
+        if len(calls) == 2:
+            raise OSError(5, "Input/output error")   # the rollback swap fails
+        real(a, b)
+    monkeypatch.setattr(rb, "exchange", exchange_then_fail)
+    out = replace_if_unchanged(str(f), original, new, _before_swap=concurrent_save)
+    assert out.code == 4
+    assert out.kept_at and not os.path.basename(out.kept_at).startswith(".")   # visible name
+    assert Path(out.kept_at).read_text() == saved                              # the user's edit
+    assert out.kept_at in out.message and "removed" in out.message
+    assert f.read_text() == new                                                # actual state reported
+
+
+def test_backup_rename_failure_still_reports_the_backup(tmp_path, monkeypatch):
+    f = tmp_path / "bindings.lua"
+    original = f"a\n\n{BLOCK}\n"
+    f.write_text(original)
+    real_rename = os.rename
+    monkeypatch.setattr(rb.os, "rename", lambda a, b: (_ for _ in ()).throw(OSError(1, "nope")))
+    out = replace_if_unchanged(str(f), original, remove_block(original))
+    monkeypatch.setattr(rb.os, "rename", real_rename)
+    assert out.code == 0 and Path(out.kept_at).read_text() == original and out.kept_at in out.message
+
+
+def test_cli_message_for_failed_swap_says_left_alone(tmp_path, monkeypatch, capsys):
+    f = tmp_path / "bindings.lua"
+    original = f"a\n\n{BLOCK}\n"
+    f.write_text(original)
+    monkeypatch.setattr(rb, "exchange", lambda a, b: (_ for _ in ()).throw(OSError(22, "Invalid argument")))
+    with pytest.raises(OSError):
+        replace_if_unchanged(str(f), original, remove_block(original))
+    assert f.read_text() == original and [p.name for p in tmp_path.iterdir()] == ["bindings.lua"]
