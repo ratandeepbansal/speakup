@@ -28,7 +28,7 @@ systemctl --user stop speakup.service 2>/dev/null || true
 systemctl --user enable --now speakup.socket
 
 say "Adding the shortcut"
-if grep -q '# >>> speakup' "$BINDINGS" 2>/dev/null; then
+if grep -qF -e '-- >>> speakup' "$BINDINGS" 2>/dev/null; then
   echo "Shortcut already set up."
 elif omarchy menu keybindings --print 2>/dev/null | grep -q '^SUPER CTRL + SLASH '; then
   echo "Super + Ctrl + / is already used. Add your own binding to $BINDINGS, for example:"
@@ -37,9 +37,9 @@ else
   cp "$BINDINGS" "$BINDINGS.bak.$(date +%s)"
   cat >> "$BINDINGS" <<LUA
 
-# >>> speakup
+-- >>> speakup
 o.bind("$KEY", "Read selection aloud", "$HOME/.local/bin/speakup")
-# <<< speakup
+-- <<< speakup
 LUA
   hyprctl reload >/dev/null && hyprctl configerrors
 fi

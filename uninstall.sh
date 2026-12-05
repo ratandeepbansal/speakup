@@ -9,9 +9,9 @@ rm -f "$HOME/.config/systemd/user/speakup.socket" "$HOME/.config/systemd/user/sp
 systemctl --user daemon-reload
 rm -rf "$HOME/.local/share/speakup"
 
-if grep -q '# >>> speakup' "$BINDINGS" 2>/dev/null; then
+if grep -qF -e '-- >>> speakup' "$BINDINGS" 2>/dev/null; then
   cp "$BINDINGS" "$BINDINGS.bak.$(date +%s)"
-  sed -i '/^$/N;/\n# >>> speakup/{s/^\n//};/# >>> speakup/,/# <<< speakup/d' "$BINDINGS"
+  sed -i '/^$/N;/\n-- >>> speakup/{s/^\n//};/-- >>> speakup/,/-- <<< speakup/d' "$BINDINGS"
   hyprctl reload >/dev/null || true
 fi
 
