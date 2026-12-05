@@ -6,7 +6,7 @@
   speakup voice [next|prev|F1..F5|M1..M5]
   speakup speed [+|-|0.7..2.0]
 """
-import json, os, socket, subprocess, sys
+import json, os, socket, subprocess, sys, tomllib
 
 SOCK = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "speakup.sock")
 
@@ -28,8 +28,17 @@ def cold():
     return r.returncode != 0
 
 
+def saved_settings():
+    try:
+        with open(os.path.expanduser("~/.config/speakup/config.toml"), "rb") as f:
+            c = tomllib.load(f)
+        return {k: c[k] for k in ("voice", "speed", "glow") if k in c}
+    except Exception:
+        return {}
+
+
 def show_loading(text):
-    payload = json.dumps({"status": "loading", "text": text.strip()[:240]})
+    payload = json.dumps({"status": "loading", "text": text.strip()[:240], **saved_settings()})
     subprocess.Popen(["omarchy-shell", "speakup", "update", payload],
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 

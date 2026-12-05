@@ -1,4 +1,6 @@
 import QtQuick
+import QtQuick.Effects
+import QtQuick.Shapes
 import Quickshell
 import Quickshell.Wayland
 import qs.Commons
@@ -22,6 +24,7 @@ Item {
   property string voice: "F1"
   property real speed: 1.0
   property real progress: 0       // 0..1 through the current sentence
+  property bool glowOn: true      // `glow = false` in config.toml keeps the edge still
 
   readonly property bool opened: status === "loading" || status === "speaking" || status === "empty"
   readonly property color ink: Commons.Color.popups.text
@@ -63,8 +66,9 @@ Item {
     root.count = Number(p.count || 0)
     root.duration = Number(p.duration || 0)
     root.started = Number(p.started || 0)
-    root.voice = String(p.voice || "F1").slice(0, 4)
-    root.speed = Number(p.speed || 1)
+    if (p.voice) root.voice = String(p.voice).slice(0, 4)
+    if (p.speed) root.speed = Number(p.speed)
+    if (p.glow !== undefined) root.glowOn = !!p.glow
     if (newSentence) { root.pausedFor = 0; root.progress = 0 }
     root.paused = !!p.paused
     if (root.paused && !wasPaused) root.pausedAt = Date.now()
@@ -99,6 +103,85 @@ Item {
     WlrLayershell.namespace: "speakup"
     mask: Region { item: card }
 
+    // Edge glow: a band of accent light travels the border while reading, with
+    // a soft halo behind it that breathes. It is the reader's signature, so it
+    // runs even when shell animations are off; `glow = false` keeps it still.
+    Item {
+      id: glow
+      readonly property int spread: Style.space(28)
+      readonly property real r: Math.max(Style.cornerRadius, 0)
+      property real angle: 0
+      property real breath: 0.75
+      x: card.x - spread
+      y: card.y - spread
+      width: card.width + 2 * spread
+      height: card.height + 2 * spread
+      opacity: root.opened ? (root.paused ? 0.35 : 1) : 0
+      scale: card.scale
+      Behavior on opacity { NumberAnimation { duration: Style.duration(root.opened ? 240 : 120); easing.type: Easing.OutCubic } }
+
+      NumberAnimation on angle {
+        from: 0; to: 360
+        duration: 3200
+        loops: Animation.Infinite
+        running: root.opened && !root.paused && root.glowOn
+      }
+      SequentialAnimation on breath {
+        loops: Animation.Infinite
+        running: root.opened && !root.paused && root.glowOn
+        NumberAnimation { to: 1.0; duration: 1400; easing.type: Easing.InOutSine }
+        NumberAnimation { to: 0.6; duration: 1400; easing.type: Easing.InOutSine }
+      }
+
+      component Ring: Item {
+        id: ringItem
+        property real lineWidth: 2
+        anchors.fill: parent
+        visible: false
+        layer.enabled: true
+        Shape {
+          x: glow.spread; y: glow.spread
+          width: card.width; height: card.height
+          preferredRendererType: Shape.CurveRenderer
+          ShapePath {
+            strokeWidth: ringItem.lineWidth
+            fillColor: "transparent"
+            joinStyle: ShapePath.RoundJoin
+            PathRectangle { x: 0; y: 0; width: card.width; height: card.height; radius: glow.r }
+            strokeGradient: ConicalGradient {
+              centerX: card.width / 2; centerY: card.height / 2
+              angle: glow.angle
+              GradientStop { position: 0.00; color: Commons.Color.accent }
+              GradientStop { position: 0.14; color: Util.alpha(Commons.Color.accent, 0.35) }
+              GradientStop { position: 0.32; color: Util.alpha(Commons.Color.accent, 0.08) }
+              GradientStop { position: 0.68; color: Util.alpha(Commons.Color.accent, 0.08) }
+              GradientStop { position: 0.86; color: Util.alpha(Commons.Color.accent, 0.35) }
+              GradientStop { position: 1.00; color: Commons.Color.accent }
+            }
+          }
+        }
+      }
+
+      // A thick ring feeds the halo; a thin one draws the lit edge.
+      Ring { id: haloRing; lineWidth: Style.space(18) }
+      Ring { id: edgeRing; lineWidth: Math.max(2, Style.space(2.5)) }
+
+      MultiEffect {
+        anchors.fill: haloRing
+        source: haloRing
+        blurEnabled: true
+        blur: 1.0
+        blurMax: 64
+        blurMultiplier: 0.6
+        brightness: 0.4
+        opacity: glow.breath
+      }
+      MultiEffect {
+        anchors.fill: edgeRing
+        source: edgeRing
+      }
+    }
+
     BorderSurface {
       id: card
       width: root.cardWidth
@@ -107,7 +190,13 @@ Item {
       anchors.bottom: parent.bottom
       anchors.bottomMargin: Style.space(110)
       color: Util.alpha(Commons.Color.background, 0.97)
-      borderSpec: Border.surfaceSpec("popups", "border", Commons.Color.popups.border, Math.max(1, Style.space(2)))
+      // The theme's own border, dimmed while the glow runs so the travelling
+      // light is what lights the edge.
+      borderSpec: {
+        var spec = Border.surfaceSpec("popups", "border", Commons.Color.popups.border, Math.max(1, Style.space(2)))
+        if (!root.glowOn) return spec
+        return { color: Util.alpha(spec.color, 0.3), widths: spec.widths, gradient: null }
+      }
       radius: Style.cornerRadius
       opacity: root.opened ? 1 : 0
       scale: root.opened ? 1 : 0.97

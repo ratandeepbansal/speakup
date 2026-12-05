@@ -17,7 +17,7 @@ SOCK = RUN / "speakup.sock"
 CONF = Path.home() / ".config/speakup/config.toml"
 IDLE_EXIT = 180            # seconds with nothing to do before the process quits
 VOICES = [f"{g}{i}" for g in "FM" for i in range(1, 6)]
-DEFAULTS = {"voice": "F1", "speed": 1.05, "steps": 8, "lang": "en"}
+DEFAULTS = {"voice": "F1", "speed": 1.05, "steps": 8, "lang": "en", "glow": True}
 
 
 def load_conf():
@@ -38,7 +38,8 @@ def save_conf(c):
         f'voice = "{c["voice"]}"   # F1-F5, M1-M5\n'
         f'speed = {c["speed"]:.2f}   # 0.7 - 2.0\n'
         f'steps = {int(c["steps"])}      # quality 5 - 12\n'
-        f'lang = "{c["lang"]}"\n')
+        f'lang = "{c["lang"]}"\n'
+        f'glow = {"true" if c.get("glow", True) else "false"}   # moving light around the reading bar\n')
 
 
 def sentences(text):
@@ -92,7 +93,8 @@ class Daemon:
     # ---------- overlay ----------
     def push(self, **kw):
         self.state = {**self.state, **kw, "voice": self.conf["voice"],
-                      "speed": round(float(self.conf["speed"]), 2), "paused": self.paused}
+                      "speed": round(float(self.conf["speed"]), 2), "paused": self.paused,
+                      "glow": bool(self.conf.get("glow", True))}
         try:
             subprocess.Popen(["omarchy-shell", "speakup", "update", json.dumps(self.state)],
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
