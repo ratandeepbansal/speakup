@@ -17,16 +17,22 @@ def legacy_home(tmp_path):
     (units / "speakup.service").write_bytes(released("systemd/speakup.service"))
     (tmp_path / ".local/bin").mkdir(parents=True)
     (tmp_path / ".local/bin/speakup").write_bytes(released("bin/speakup"))
-    data = tmp_path / ".local/share/speakup"; (data / "venv").mkdir(parents=True)
-    (data / "venv/pyvenv.cfg").write_text("home = /usr/bin\n")
+    data = tmp_path / ".local/share/speakup"
+    site = data / "venv/lib/python3.12/site-packages/supertonic"; site.mkdir(parents=True)
+    (site / "__init__.py").write_text("")
+    (data / "venv/bin").mkdir(); (data / "venv/pyvenv.cfg").write_text("home = /usr/bin\n")
     (data / "speakup.py").write_bytes(released("daemon/speakup.py"))
     (data / "private_run.py").write_bytes(released("daemon/private_run.py"))
     return tmp_path
 
 
-def run(home):
+def run(home, effective=None):
+    """effective: unit name -> (FragmentPath, DropInPaths) as systemd reports it."""
+    units = home / ".config/systemd/user"
+    effective = effective or {n: (str(units / n), "") for n in ("speakup.socket", "speakup.service")}
     calls = []
-    report = c2.cleanup(home, systemctl=lambda *a: calls.append(a))
+    report = c2.cleanup(home, systemctl=lambda *a: calls.append(a),
+                        unit_paths=lambda name: effective.get(name, ("", "")))
     return report, calls
 
 
@@ -68,3 +74,39 @@ def test_symlinked_data_folder_is_left_alone(tmp_path):
     (home / ".local/share/speakup").symlink_to(real)
     run(home)
     assert (real / "speakup.py").exists()
+
+
+def test_data_folder_needs_the_legacy_reader(tmp_path):
+    home = legacy_home(tmp_path)
+    (home / ".local/share/speakup/speakup.py").unlink()
+    (home / ".local/share/speakup/private_run.py").unlink()     # just a generic venv left
+    run(home)
+    assert (home / ".local/share/speakup/venv").exists()
+
+
+def test_foreign_files_inside_allowed_subfolders_keep_the_folder(tmp_path):
+    for extra in ("venv/notes.txt", "__pycache__/mine.cpython-312.pyc"):
+        home = legacy_home(tmp_path / extra.replace("/", "_"))
+        f = home / ".local/share/speakup" / extra
+        f.parent.mkdir(parents=True, exist_ok=True); f.write_text("mine")
+        run(home)
+        assert f.exists(), extra
+
+
+def test_venv_without_supertonic_keeps_the_folder(tmp_path):
+    import shutil
+    home = legacy_home(tmp_path)
+    shutil.rmtree(home / ".local/share/speakup/venv/lib")
+    run(home)
+    assert (home / ".local/share/speakup/speakup.py").exists()
+
+
+def test_unit_systemd_loads_from_elsewhere_is_not_stopped(tmp_path):
+    home = legacy_home(tmp_path)
+    units = home / ".config/systemd/user"
+    report, calls = run(home, {"speakup.socket": ("/etc/systemd/user/speakup.socket", ""),
+                               "speakup.service": (str(units / "speakup.service"),
+                                                   str(units / "speakup.service.d/override.conf"))})
+    assert calls == []                                          # neither is stopped
+    assert (units / "speakup.socket").exists() and (units / "speakup.service").exists()
+    assert sum("left alone" in line for line in report) >= 2

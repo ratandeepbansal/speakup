@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.0.4
+
+- **Upgrade cleanup, data folder:** the folder is removed only if the old reader script `speakup.py` is present and matches a released version. Each environment must look like the one SpeakUp created: only the top-level entries `uv venv` makes, with Supertonic installed. `__pycache__` may hold only SpeakUp's compiled files. Anything else keeps the folder.
+- **Upgrade cleanup, units:** before stopping a unit, the cleanup asks systemd where it actually loads it from (`FragmentPath`) and whether drop-ins apply (`DropInPaths`). It stops and removes the unit only when systemd uses exactly the matched file with no drop-ins.
+
 ## 3.0.3
 
 - **Model integrity:** before loading, the reader checks every model file it uses (ONNX models, configs, voices) against `daemon/model.sha256`, which is pinned to the Hugging Face revision Supertonic 1.3.1 downloads. An existing `~/.cache/supertonic3` is reused only if every file matches. Otherwise the reader downloads that revision into `~/.cache/speakup/model`, checks it again, and refuses to load anything that still doesn't match. This adds about a second to a cold start.

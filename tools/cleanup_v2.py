@@ -5,11 +5,15 @@ Every item is checked against legacy-v2.sha256 (each file as a released version 
 before it is stopped or deleted. Anything that doesn't match, such as a replacement unit, a
 symlink or extra files in the data folder, is left alone and reported.
 """
-import hashlib, os, shutil, stat, subprocess, sys
+import hashlib, os, re, shutil, stat, subprocess, sys
 from pathlib import Path
 
 MANIFEST = Path(__file__).resolve().with_name("legacy-v2.sha256")
 DATA_ENTRIES = {"venv", "venv.new", "speakup.py", "private_run.py", "__pycache__"}
+# What `uv venv` creates at the top of an environment; anything else means it isn't ours.
+VENV_ENTRIES = {"bin", "lib", "lib64", "include", "share", "pyvenv.cfg", ".gitignore",
+                "CACHEDIR.TAG", ".lock"}
+PYCACHE = re.compile(r"(speakup|private_run)\.cpython-\d+\.pyc")
 
 
 def known():
@@ -45,23 +49,46 @@ def data_is_legacy(data, k):
     extra = names - DATA_ENTRIES
     if extra:
         return False, f"it holds files SpeakUp didn't install: {', '.join(sorted(extra))}"
-    for name in ("speakup.py", "private_run.py"):
-        if name in names and not regular_file_matches(data / name, k.get(f"data:{name}", set())):
-            return False, f"{name} isn't a version SpeakUp shipped"
+    # The reader script is what proves SpeakUp made this folder: it must be present.
+    if not regular_file_matches(data / "speakup.py", k.get("data:speakup.py", set())):
+        return False, "speakup.py is missing or isn't a version SpeakUp shipped"
+    if "private_run.py" in names and not regular_file_matches(
+            data / "private_run.py", k.get("data:private_run.py", set())):
+        return False, "private_run.py isn't a version SpeakUp shipped"
     for name in ("venv", "venv.new", "__pycache__"):
         if name in names and not plain_dir(data / name):
             return False, f"{name} isn't a plain folder"
     for name in ("venv", "venv.new"):
-        if name in names and not (data / name / "pyvenv.cfg").is_file():
-            return False, f"{name} isn't a Python environment"
+        if name in names and not venv_is_speakups(data / name):
+            return False, f"{name} isn't the environment SpeakUp created"
+    if "__pycache__" in names:
+        extra = [n for n in os.listdir(data / "__pycache__") if not PYCACHE.fullmatch(n)]
+        if extra:
+            return False, f"__pycache__ holds files SpeakUp didn't create: {', '.join(sorted(extra))}"
     return True, ""
+
+
+def venv_is_speakups(venv):
+    """A uv-made environment with nothing extra at its top level and Supertonic installed."""
+    names = set(os.listdir(venv))
+    if "pyvenv.cfg" not in names or names - VENV_ENTRIES:
+        return False
+    return any(p.is_dir() for p in venv.glob("lib/python3.*/site-packages/supertonic"))
 
 
 def _systemctl(*args):
     subprocess.run(["systemctl", "--user", *args], capture_output=True)
 
 
-def cleanup(home, systemctl=_systemctl):
+def _unit_paths(name):
+    """Where systemd actually loads the unit from, and any drop-ins layered on it."""
+    r = subprocess.run(["systemctl", "--user", "show", "-p", "FragmentPath", "-p", "DropInPaths", name],
+                       capture_output=True, text=True)
+    props = dict(line.split("=", 1) for line in r.stdout.splitlines() if "=" in line)
+    return props.get("FragmentPath", "").strip(), props.get("DropInPaths", "").strip()
+
+
+def cleanup(home, systemctl=_systemctl, unit_paths=_unit_paths):
     k, report = known(), []
     home = Path(home)
     units = home / ".config/systemd/user"
@@ -71,13 +98,20 @@ def cleanup(home, systemctl=_systemctl):
         path = units / name
         if not os.path.lexists(path):
             continue
-        if regular_file_matches(path, k.get(f"unit:{name}", set())):
-            systemctl(*stop)
+        fragment, dropins = unit_paths(name)
+        if not regular_file_matches(path, k.get(f"unit:{name}", set())):
+            report.append(f"left alone {path}: it isn't the unit SpeakUp installed")
+        elif fragment not in ("", str(path)) or dropins:
+            # systemd is running a different definition (another path, a mask, or drop-ins):
+            # stopping it would stop something that isn't SpeakUp's.
+            report.append(f"left alone {path}: systemd loads {name} from "
+                          f"{fragment or 'elsewhere'}{' with drop-ins ' + dropins if dropins else ''}")
+        else:
+            if fragment:                # loaded from exactly this file: safe to stop
+                systemctl(*stop)
             path.unlink()
             removed_unit = True
             report.append(f"removed {path}")
-        else:
-            report.append(f"left alone {path}: it isn't the unit SpeakUp installed")
     if removed_unit:
         systemctl("daemon-reload")
 
