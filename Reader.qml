@@ -87,12 +87,28 @@ Item {
   function send(args) { Quickshell.execDetached(["python3", "-I", root.client].concat(args)) }
 
   // The shortcut is a runtime Hyprland binding: added here, never written to any file.
-  Component.onCompleted: send(["shortcut", "apply"])
-  Component.onDestruction: send(["shortcut", "remove"])
+  // boundKeys is the canonical key text the client bound (validated there), so unloading
+  // can unbind it without the plugin's files: `omarchy plugin remove` deletes them at once.
+  property string boundKeys: ""
+  Process {
+    id: applyShortcut
+    command: ["python3", "-I", root.client, "shortcut", "apply"]
+    stdout: StdioCollector {
+      onStreamFinished: {
+        var m = /^bound ([A-Z0-9_ +]+)$/.exec(text.trim())
+        root.boundKeys = m ? m[1] : ""
+      }
+    }
+  }
+  Component.onCompleted: applyShortcut.running = true
+  Component.onDestruction: {
+    if (root.boundKeys !== "")
+      Quickshell.execDetached(["hyprctl", "eval", 'hl.unbind("' + root.boundKeys + '")'])
+  }
   Timer {
     id: rebindTimer
     interval: 300                       // let the reload finish before binding again
-    onTriggered: root.send(["shortcut", "apply"])
+    onTriggered: applyShortcut.running = true
   }
   Connections {
     target: Hyprland

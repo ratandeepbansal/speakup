@@ -68,3 +68,41 @@ def test_lua_bind_quotes_the_command():
     assert lua.startswith('hl.bind("SUPER + CTRL + SLASH", hl.dsp.exec_cmd(')
     assert f'description = "{cli.SHORTCUT_DESC}"' in lua
     assert str(cli.PLUGIN_DIR / "bin" / "speakup") in lua and "python3 -I" in lua
+
+
+def test_start_reader_waits_while_the_build_is_still_running(monkeypatch, tmp_path):
+    sock = tmp_path / "s.sock"
+    class Slow:                                     # uv still building after the start timeout
+        returncode = None
+        def poll(self): return None
+    t0 = time.monotonic()
+    monkeypatch.setattr(cli, "START_TIMEOUT", 0.3)
+    monkeypatch.setattr(cli.shutil, "which", lambda n: "/usr/bin/uv")
+    monkeypatch.setattr(cli.subprocess, "Popen", lambda *a, **k: Slow())
+    monkeypatch.setattr(cli, "reader_up", lambda s: time.monotonic() - t0 > 1.0)
+    cli.start_reader(sock)                          # must not raise at 0.3 s
+
+
+def test_shortcut_changes_are_serialized(monkeypatch, tmp_path):
+    import fcntl, os
+    monkeypatch.setattr(cli.private_run, "runtime_dir", lambda: tmp_path)
+    monkeypatch.setattr(cli, "configured_shortcut", lambda: "SUPER + CTRL + SLASH")
+    held = []
+    def fake_run(args, **k):
+        fd = os.open(tmp_path / "speakup-shortcut.lock", os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB); held.append(False)
+        except BlockingIOError:
+            held.append(True)
+        finally:
+            os.close(fd)
+        class R: stdout = "[]" if "binds" in args else "ok"
+        return R()
+    monkeypatch.setattr(cli.subprocess, "run", fake_run)
+    cli.shortcut("apply")
+    assert held and all(held)
+
+
+def test_keys_are_normalized_before_reaching_lua():
+    assert cli.normalize_keys(" super+ctrl +slash\n") == "SUPER + CTRL + SLASH"
+    assert cli.lua_bind("super+ctrl+slash").startswith('hl.bind("SUPER + CTRL + SLASH",')
