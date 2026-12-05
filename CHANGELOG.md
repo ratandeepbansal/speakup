@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.1.2
+
+- **Upgrade cleanup, nested files:** every file inside the old environment must now be accounted for before anything is deleted. Package files must be listed in their package's `RECORD` with a matching SHA-256, compiled `.pyc` files must sit next to a verified source file, and only the files `uv venv` generates are accepted by name. If anything else is there, such as a file you added under `lib` or `share`, nothing is deleted: the old folder is moved aside to `~/.local/share/speakup.moved-aside.<time>`, and the cleanup says so.
+
+## 3.1.1
+
+- **A calmer glow in your theme's colours.** The border is drawn in the theme's `muted` colour as a track, and a short light in the theme's `accent` travels along it once per sentence. The extra-bright head is gone, and the tail is about a fifth of the border.
+- The halo is thinner and much fainter (about a third of its old strength) and no longer grows in size. It follows the voice phrase by phrase instead of pulsing on every syllable. The loading comet is slower (3.2 s a lap) and dimmer.
+
 ## 3.1.0
 
 - **The glow follows the voice.** While speaking, the light travels the border once per sentence, starting at top centre and running clockwise, so its position shows how far through the sentence you are. It moves at an even pace along the edge, even on the wide card. The halo swells and settles with the voice's actual loudness, which the reader measures 30 times a second from each sentence's audio. It rises quickly and falls slowly, so it pulses with speech instead of flickering.

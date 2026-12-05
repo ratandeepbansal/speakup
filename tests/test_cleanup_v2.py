@@ -20,6 +20,11 @@ def legacy_home(tmp_path):
     data = tmp_path / ".local/share/speakup"
     site = data / "venv/lib/python3.12/site-packages/supertonic"; site.mkdir(parents=True)
     (site / "__init__.py").write_text("")
+    import base64, hashlib                       # a RECORD that vouches for it, as pip/uv write
+    digest = base64.urlsafe_b64encode(hashlib.sha256(b"").digest()).rstrip(b"=").decode()
+    rec = site.parent / "supertonic-1.3.1.dist-info"; rec.mkdir()
+    (rec / "RECORD").write_text(f"supertonic/__init__.py,sha256={digest},0\n"
+                                "supertonic-1.3.1.dist-info/RECORD,,\n")
     (data / "venv/bin").mkdir(); (data / "venv/pyvenv.cfg").write_text("home = /usr/bin\n")
     (data / "speakup.py").write_bytes(released("daemon/speakup.py"))
     (data / "private_run.py").write_bytes(released("daemon/private_run.py"))
@@ -182,3 +187,45 @@ def test_unit_loaded_from_elsewhere_keeps_the_reader_folder(tmp_path):
                "speakup.service": {"FragmentPath": "/etc/systemd/user/speakup.service",
                                    "DropInPaths": "", "ActiveState": "inactive"}})
     assert (home / ".local/share/speakup").exists()
+
+
+import shutil as _sh, pytest as _pt
+
+
+@_pt.fixture(scope="module")
+def real_venv(tmp_path_factory):
+    """A genuine uv environment (from uv's local cache), to check RECORD verification on."""
+    v = tmp_path_factory.mktemp("rv") / "venv"
+    if subprocess.run(["uv", "venv", "-q", "-p", "3.12", str(v)]).returncode != 0:
+        _pt.skip("uv venv unavailable")
+    env = dict(__import__("os").environ, VIRTUAL_ENV=str(v))
+    if subprocess.run(["uv", "pip", "install", "-q", "--offline", "idna"], env=env).returncode != 0:
+        _pt.skip("idna not in uv's cache")
+    return v
+
+
+def test_untouched_environment_verifies(real_venv):
+    assert c2.unverified_files(real_venv) == []
+
+
+def test_files_added_or_changed_inside_the_environment_are_found(real_venv, tmp_path):
+    v = tmp_path / "venv"; _sh.copytree(real_venv, v, symlinks=True)
+    site = next(v.glob("lib/python3.*/site-packages"))
+    (site / "notes.txt").write_text("mine")
+    (v / "share").mkdir(); (v / "share" / "keep.md").write_text("mine")
+    (site / "idna" / "core.py").write_text("# edited")
+    found = c2.unverified_files(v)
+    assert any(p.endswith("notes.txt") for p in found)
+    assert any(p.endswith("keep.md") for p in found)
+    assert any(p.endswith("idna/core.py") for p in found)
+
+
+def test_unverifiable_environment_is_moved_aside_not_deleted(tmp_path):
+    home = legacy_home(tmp_path)
+    data = home / ".local/share/speakup"
+    (data / "venv/share").mkdir(); (data / "venv/share/keep.md").write_text("mine")
+    report, _ = run(home)
+    assert not data.exists()
+    kept = list((home / ".local/share").glob("speakup.moved-aside.*"))
+    assert len(kept) == 1 and (kept[0] / "venv/share/keep.md").read_text() == "mine"
+    assert any(str(kept[0]) in line for line in report)

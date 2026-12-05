@@ -5,7 +5,7 @@ Every item is checked against legacy-v2.sha256 (each file as a released version 
 before it is stopped or deleted. Anything that doesn't match, such as a replacement unit, a
 symlink or extra files in the data folder, is left alone and reported.
 """
-import hashlib, os, re, shutil, stat, subprocess, sys
+import base64, hashlib, os, re, time, shutil, stat, subprocess, sys
 from pathlib import Path
 
 MANIFEST = Path(__file__).resolve().with_name("legacy-v2.sha256")
@@ -66,6 +66,73 @@ def data_is_legacy(data, k):
         if extra:
             return False, f"__pycache__ holds files SpeakUp didn't create: {', '.join(sorted(extra))}"
     return True, ""
+
+
+# Files `uv venv` writes itself (they hold the environment's own paths, so no fixed hash).
+GENERATED = {"pyvenv.cfg", ".gitignore", "CACHEDIR.TAG", ".lock", "bin/activate_this.py",
+             "bin/activate", "bin/activate.bat", "bin/activate.csh", "bin/activate.fish",
+             "bin/activate.nu", "bin/activate.ps1", "bin/activate.xsh", "bin/deactivate.bat",
+             "bin/pydoc.bat"}
+PY_LINK = re.compile(r"bin/python(3(\.\d+)?)?")
+
+
+def _record_hashes(venv):
+    """Every installed file as its package's RECORD lists it: venv-relative path -> sha256 hex
+    ("" for the RECORD file itself, which can't list its own hash)."""
+    out = {}
+    for record in venv.glob("lib/python3.*/site-packages/*.dist-info/RECORD"):
+        site = record.parent.parent
+        for line in record.read_text(errors="replace").splitlines():
+            parts = line.rsplit(",", 2)
+            if len(parts) != 3 or not parts[0]:
+                continue
+            rel = os.path.relpath(os.path.normpath(site / parts[0]), venv)
+            digest = ""
+            if parts[1].startswith("sha256="):
+                b64 = parts[1][7:]
+                digest = base64.urlsafe_b64decode(b64 + "=" * (-len(b64) % 4)).hex()
+            out[rel] = digest
+    return out
+
+
+def unverified_files(venv):
+    """Files in the environment that its packages' RECORDs (with matching SHA-256) and uv's
+    own generated files don't account for. Empty means everything is SpeakUp's install."""
+    venv, records, bad = Path(venv), _record_hashes(Path(venv)), []
+
+    def recorded(rel):
+        digest = records.get(rel)
+        if digest is None:
+            return False
+        path = venv / rel
+        if digest == "":
+            return rel.endswith(".dist-info/RECORD")
+        return hashlib.sha256(path.read_bytes()).hexdigest() == digest
+
+    for root, dirs, files in os.walk(venv):
+        for d in list(dirs):
+            if os.path.islink(os.path.join(root, d)):
+                dirs.remove(d)
+                rel = os.path.relpath(os.path.join(root, d), venv)
+                if rel != "lib64":
+                    bad.append(rel)
+        for f in files:
+            path = os.path.join(root, f)
+            rel = os.path.relpath(path, venv)
+            if os.path.islink(path):
+                ok = bool(PY_LINK.fullmatch(rel))
+            elif rel in GENERATED:
+                ok = True
+            elif rel in records:
+                ok = recorded(rel)
+            elif os.path.basename(root) == "__pycache__" and f.endswith(".pyc"):
+                src = os.path.join(os.path.dirname(os.path.dirname(rel)), f.split(".")[0] + ".py")
+                ok = src in records and recorded(src)
+            else:
+                ok = False
+            if not ok:
+                bad.append(rel)
+    return sorted(bad)
 
 
 def venv_is_speakups(venv):
@@ -164,10 +231,23 @@ def cleanup(home, systemctl=_systemctl, unit_state=_unit_state):
         ok, why = data_is_legacy(data, k)
         if ok:
             ok, why = units_gone(units, unit_state)
+        unknown = []
+        if ok:
+            for name in ("venv", "venv.new"):
+                if (data / name).is_dir():
+                    unknown += [f"{name}/{p}" for p in unverified_files(data / name)]
+        if ok and unknown:
+            # SpeakUp's install, but with files nothing can vouch for: keep everything,
+            # just move it out of the way under a name that says what happened.
+            aside = data.parent / f"speakup.moved-aside.{int(time.time())}"
+            data.rename(aside)
+            report.append(f"moved {data} to {aside}: it holds files SpeakUp didn't install "
+                          f"({', '.join(unknown[:3])}{'…' if len(unknown) > 3 else ''})")
+            ok, why = False, None
         if ok:
             shutil.rmtree(data)
             report.append(f"removed {data}")
-        else:
+        elif why:
             report.append(f"left alone {data}: {why}")
     return report
 
