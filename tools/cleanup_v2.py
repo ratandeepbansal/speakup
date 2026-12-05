@@ -101,6 +101,20 @@ def _unit_state(name):
     return {k: v.strip() for k, v in props.items()}
 
 
+def units_gone(units, unit_state):
+    """The reader folder may go only once no legacy unit can still use it: both unit files
+    removed, and systemd (after the reload) loads neither unit from anywhere and runs neither."""
+    for name in ("speakup.socket", "speakup.service"):
+        if os.path.lexists(units / name):
+            return False, f"{name} is still installed and may use it"
+        st = unit_state(name)
+        if st is None:
+            return False, f"couldn't confirm with systemd that {name} is gone"
+        if st["FragmentPath"] or st["DropInPaths"] or st["ActiveState"] in RUNNING:
+            return False, f"systemd still has {name} ({st['FragmentPath'] or st['ActiveState']})"
+    return True, ""
+
+
 def cleanup(home, systemctl=_systemctl, unit_state=_unit_state):
     k, report = known(), []
     home = Path(home)
@@ -147,10 +161,9 @@ def cleanup(home, systemctl=_systemctl, unit_state=_unit_state):
 
     data = home / ".local/share/speakup"
     if os.path.lexists(data):
-        svc = unit_state("speakup.service")
         ok, why = data_is_legacy(data, k)
-        if ok and (svc is None or svc["ActiveState"] in RUNNING):
-            ok, why = False, "the old reader may still be running from it"
+        if ok:
+            ok, why = units_gone(units, unit_state)
         if ok:
             shutil.rmtree(data)
             report.append(f"removed {data}")

@@ -44,7 +44,11 @@ def run(home, effective=None, stop_rc=0, active_after_stop=False):
         st = effective.get(name, {"FragmentPath": "", "DropInPaths": "", "ActiveState": "inactive"})
         if st is None:
             return None
-        return dict(st, ActiveState="inactive") if name in stopped else st
+        if name in stopped:
+            st = dict(st, ActiveState="inactive")
+        if st["FragmentPath"] == str(units / name) and not (units / name).exists():
+            st = dict(st, FragmentPath="")         # file deleted and daemon reloaded
+        return st
     report = c2.cleanup(home, systemctl=systemctl, unit_state=unit_state)
     return report, calls
 
@@ -144,3 +148,37 @@ def test_failed_stop_keeps_the_unit_and_its_files(tmp_path):
         assert (home / ".config/systemd/user/speakup.service").exists(), kw
         assert (home / ".local/share/speakup").exists(), kw
         assert any("still" in line or "couldn't stop" in line for line in report), kw
+
+
+def test_preserved_unit_keeps_the_reader_folder(tmp_path):
+    home = legacy_home(tmp_path)
+    (home / ".config/systemd/user/speakup.socket").write_text("[Socket]\nListenStream=/my/own\n")
+    report, _ = run(home)
+    assert (home / ".config/systemd/user/speakup.socket").exists()
+    assert (home / ".local/share/speakup").exists()
+    assert any("still" in l and "speakup" in l for l in report if "left alone" in l and "share" in l)
+
+
+def test_socket_that_could_not_be_disabled_keeps_the_reader_folder(tmp_path):
+    home = legacy_home(tmp_path)
+    units = home / ".config/systemd/user"
+    calls = []
+    def systemctl(*a):
+        calls.append(a)
+        return 1 if a[:1] == ("disable",) else 0
+    def unit_state(name):
+        path = units / name
+        frag = str(path) if path.exists() else ""
+        return {"FragmentPath": frag, "DropInPaths": "",
+                "ActiveState": "active" if name == "speakup.socket" else "inactive"}
+    c2.cleanup(home, systemctl=systemctl, unit_state=unit_state)
+    assert (units / "speakup.socket").exists()
+    assert (home / ".local/share/speakup").exists()
+
+
+def test_unit_loaded_from_elsewhere_keeps_the_reader_folder(tmp_path):
+    home = legacy_home(tmp_path)
+    run(home, {"speakup.socket": {"FragmentPath": "", "DropInPaths": "", "ActiveState": "inactive"},
+               "speakup.service": {"FragmentPath": "/etc/systemd/user/speakup.service",
+                                   "DropInPaths": "", "ActiveState": "inactive"}})
+    assert (home / ".local/share/speakup").exists()

@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.0.7
+
+- **Upgrade cleanup, reader folder:** `~/.local/share/speakup` is deleted only once no legacy unit can still use it. Both unit files must be gone, and after the reload systemd must report that neither `speakup.socket` nor `speakup.service` is loaded from any path, has drop-ins, or is running. A unit that was preserved, couldn't be disabled or stopped, or couldn't be queried keeps the folder.
+
 ## 3.0.6
 
 - **Last words no longer clipped:** at faster speeds, Supertonic's predicted length was too short and the end of each sentence was cut off. Every sentence now gets 0.5 s of extra time, so the final word is spoken in full.
