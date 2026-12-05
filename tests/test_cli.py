@@ -21,7 +21,21 @@ def test_selection_read_is_capped():
 
 def test_shortcut_stops_without_reading_selection(monkeypatch, tmp_path):
     (tmp_path / cli.private_run.STATE_NAME).write_text('{"status": "speaking"}')
-    monkeypatch.setattr(cli, "cold", lambda: False)
+    monkeypatch.setattr(cli, "reader_up", lambda sock: True)
     assert cli.reading(tmp_path) is True
-    monkeypatch.setattr(cli, "cold", lambda: True)          # reader not running: nothing to stop
+    monkeypatch.setattr(cli, "reader_up", lambda sock: False)   # reader not running: nothing to stop
     assert cli.reading(tmp_path) is False
+
+
+def test_reader_up_follows_the_listener(tmp_path):
+    import socket
+    sock = tmp_path / "s.sock"
+    assert cli.reader_up(sock) is False                     # missing
+    srv = socket.socket(socket.AF_UNIX); srv.bind(str(sock)); srv.listen()
+    assert cli.reader_up(sock) is True                      # listening
+    srv.close()
+    assert sock.exists() and cli.reader_up(sock) is False   # stale file, nobody listening
+
+
+def test_plugin_dir_holds_the_reader():
+    assert (cli.PLUGIN_DIR / "daemon" / "speakup.py").is_file()
