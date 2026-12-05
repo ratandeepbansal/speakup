@@ -114,3 +114,22 @@ def test_unload_only_disables_our_own_binding():
     assert "hl.unbind" not in cli.UNBIND_LUA and "set_enabled(false)" in cli.UNBIND_LUA
     qml = (cli.PLUGIN_DIR / "Reader.qml").read_text()
     assert cli.UNBIND_LUA in qml and "hl.unbind" not in qml
+
+
+def test_apply_clears_only_verified_leftovers(monkeypatch, tmp_path):
+    monkeypatch.setattr(cli.private_run, "runtime_dir", lambda: tmp_path)
+    monkeypatch.setattr(cli, "configured_shortcut", lambda: "SUPER + CTRL + SLASH")
+    def run_with(binds):
+        evals = []
+        def fake_run(args, **k):
+            class R: stdout = json.dumps(binds) if "binds" in args else "ok"
+            if "eval" in args: evals.append(args[-1])
+            return R()
+        monkeypatch.setattr(cli.subprocess, "run", fake_run)
+        cli.shortcut("apply")
+        return evals
+    import json
+    ours = {"modmask": 68, "key": "SLASH", "description": cli.SHORTCUT_DESC}
+    assert run_with([ours, ours])[0] == 'hl.unbind("SUPER + CTRL + SLASH")'   # all ours: clear leftovers
+    user = {"modmask": 68, "key": "SLASH", "description": "User binding"}
+    assert not any("unbind" in e or "bind(" in e for e in run_with([ours, user]))  # someone else's: hands off

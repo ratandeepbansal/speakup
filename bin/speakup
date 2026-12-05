@@ -143,7 +143,9 @@ def _shortcut(action):
         return "removed"
     plan = plan_shortcut(binds, keys)
     if plan == "rebind":
-        subprocess.run(["hyprctl", "eval", UNBIND_LUA], capture_output=True, timeout=5)
+        # Every binding on these keys was just checked to be SpeakUp's (under the lock),
+        # so clearing the combination also clears disabled leftovers from earlier loads.
+        subprocess.run(["hyprctl", "eval", f'hl.unbind("{keys}")'], capture_output=True, timeout=5)
     if plan == "skip":
         return f"{keys} is already bound; leaving it alone"
     out = subprocess.run(["hyprctl", "eval", lua_bind(keys)], capture_output=True, text=True, timeout=5)

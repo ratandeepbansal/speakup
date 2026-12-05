@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.0.2
+
+- **Shortcut:** when every binding on the key combination is SpeakUp's own (checked under the lock), applying the shortcut clears them before binding, so disabled handles from earlier shell restarts don't pile up. A combination that holds anyone else's binding is still left untouched.
+
 ## 3.0.1
 
 - **Shortcut removal:** disabling or removing the plugin now disables only SpeakUp's own binding handle in Hyprland, never the key combination. If another binding has taken over the same keys since, it stays bound and working. The client's `shortcut remove` works the same way.
