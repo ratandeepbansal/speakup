@@ -1,3 +1,4 @@
+import types
 import sys, threading, time
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "daemon"))
@@ -22,6 +23,8 @@ def make_daemon(tmp_path, monkeypatch, peak):
     d = speakup.Daemon.__new__(speakup.Daemon)
     d.conf = dict(speakup.DEFAULTS); d.lock = threading.Lock(); d.plock = threading.Lock(); d.gen = 0
     d.player = None; d.paused = False; d.state = {"status": "idle"}
+    d.tts = types.SimpleNamespace(model=types.SimpleNamespace(
+        text_processor=types.SimpleNamespace(validate_text=lambda t: (True, []))))
 
     def synth(text, fast=False):
         time.sleep(0.01)

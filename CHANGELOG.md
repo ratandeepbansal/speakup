@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.1.6
+
+- **Reading text with symbols:** characters the voice can't pronounce, such as icon-font glyphs copied from web pages and apps, the image placeholder `￼` (U+FFFC) and box-drawing lines like `│`, are now skipped instead of stopping the whole read with "SpeakUp stopped reading". Letters with accents and other scripts are kept.
+
 ## 3.1.5
 
 - **Upgrade cleanup, the reader's cache folder:** entries in the old data folder's `__pycache__` are no longer accepted by name. Each must be a regular file, not a folder, link, pipe or device, of bounded size, with a compiled-Python header that matches the verified reader source. Anything else leaves the folder untouched.

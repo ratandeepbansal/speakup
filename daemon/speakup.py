@@ -81,6 +81,16 @@ def sentences(text):
     return out
 
 
+def speakable(text, validate):
+    """Drop the characters the voice model rejects (icon-font glyphs, the object
+    marker U+FFFC, box-drawing lines...) so one stray symbol can't stop a whole read."""
+    ok, bad = validate(text)
+    if not ok:
+        text = "".join(" " if ch in bad else ch for ch in text)
+        text = re.sub(r"\s+([.,!?;:…])", r"\1", re.sub(r"\s+", " ", text)).strip()
+    return text if re.search(r"\w", text) else ""
+
+
 # The model is checked file by file against model.sha256 (pinned to one Hugging Face
 # revision) before anything is loaded: an existing cache is reused only if it matches.
 MODEL_MANIFEST = Path(__file__).resolve().with_name("model.sha256")
@@ -263,7 +273,8 @@ class Daemon:
         return f.name, len(pcm) / self.tts.sample_rate, env
 
     def run(self, text, gen):
-        parts = sentences(text)
+        validate = self.tts.model.text_processor.validate_text
+        parts = [s for s in (speakable(p, validate) for p in sentences(text)) if s]
         if not parts:
             return
         if len(parts[0]) > 90:

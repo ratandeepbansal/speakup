@@ -119,3 +119,13 @@ def test_voice_envelope_tracks_loudness():
     assert len(env) == 15 and set(env) <= set("0123456789")
     assert env[:5] == "00000" and env[5:10] == "99999" and env[10:] == "00000"
     assert speakd.envelope(np.zeros(sr, np.float32), sr, fps=10) == "0" * 10   # silence stays dark
+
+
+def test_unsupported_characters_are_dropped_not_fatal():
+    bad = {"", "", "￼", "│"}               # icon glyphs, object marker, box line
+    def validate(t):
+        u = sorted(set(t) & bad)
+        return not u, u
+    assert speakd.speakable("Open  the │ file￼ now.", validate) == "Open the file now."
+    assert speakd.speakable("Plain text.", validate) == "Plain text."
+    assert speakd.speakable(" │", validate) == ""
