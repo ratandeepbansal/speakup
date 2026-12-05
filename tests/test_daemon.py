@@ -95,3 +95,17 @@ def test_duration_margin_gives_the_last_word_room():
     # the model divides by speed afterwards, so the clip gains exactly END_MARGIN seconds
     assert abs(dur[0] / 1.5 - (2.0 / 1.5 + speakd.END_MARGIN)) < 1e-6 and rest == "rest"
     assert speakd.END_MARGIN == 0.5
+
+
+def test_startup_watchdog_ends_a_stalled_reader():
+    import threading, time
+    exits = []
+    ready = threading.Event()
+    speakd.startup_watchdog(0.2, ready, exit=exits.append)
+    time.sleep(0.4)
+    assert exits == [1]                                     # never became ready: gone
+    exits.clear(); ready2 = threading.Event()
+    speakd.startup_watchdog(0.2, ready2, exit=exits.append)
+    ready2.set(); time.sleep(0.4)
+    assert exits == []
+    assert speakd.STARTUP_LIMIT <= 900

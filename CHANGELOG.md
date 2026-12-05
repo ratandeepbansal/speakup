@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.0.8
+
+- **Stalled starts:** when the client gives up waiting, it now stops the uv process it started and everything under it (SIGTERM, then SIGKILL), instead of leaving it running. The reader also has its own 900 s startup watchdog: if it can't verify, download or load the model in time, it exits and releases the single-instance lock, so a stalled reader can't block later starts.
+
 ## 3.0.7
 
 - **Upgrade cleanup, reader folder:** `~/.local/share/speakup` is deleted only once no legacy unit can still use it. Both unit files must be gone, and after the reload systemd must report that neither `speakup.socket` nor `speakup.service` is loaded from any path, has drop-ins, or is running. A unit that was preserved, couldn't be disabled or stopped, or couldn't be queried keeps the folder.

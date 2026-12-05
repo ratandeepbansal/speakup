@@ -150,6 +150,20 @@ class DurationMargin:
         return [dur + END_MARGIN * self.speed, *rest]
 
 
+# A reader that can't verify, download or load the model in this time gives up, so it
+# never holds the single-instance lock without serving. Matches the client's BUILD_LIMIT.
+STARTUP_LIMIT = 900
+
+
+def startup_watchdog(limit, ready, exit=os._exit):
+    """Exit the process unless `ready` is set within `limit` seconds."""
+    def watch():
+        if not ready.wait(limit):
+            print(f"not ready after {limit} s; exiting", flush=True)
+            exit(1)
+    threading.Thread(target=watch, daemon=True).start()
+
+
 def acquire_single_instance(run_dir):
     """Hold an exclusive lock so only one reader runs; None if another has it."""
     fd = os.open(Path(run_dir) / "speakup.lock", os.O_RDWR | os.O_CREAT, 0o600)
@@ -418,4 +432,8 @@ if __name__ == "__main__":
     _lock = acquire_single_instance(RUN)
     if _lock is None:
         sys.exit(0)                     # a reader is already running
-    Daemon().serve()
+    _ready = threading.Event()
+    startup_watchdog(STARTUP_LIMIT, _ready)
+    _daemon = Daemon()
+    _ready.set()
+    _daemon.serve()

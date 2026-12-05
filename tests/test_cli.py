@@ -133,3 +133,30 @@ def test_apply_clears_only_verified_leftovers(monkeypatch, tmp_path):
     assert run_with([ours, ours])[0] == 'hl.unbind("SUPER + CTRL + SLASH")'   # all ours: clear leftovers
     user = {"modmask": 68, "key": "SLASH", "description": "User binding"}
     assert not any("unbind" in e or "bind(" in e for e in run_with([ours, user]))  # someone else's: hands off
+
+
+def test_giving_up_kills_the_started_worker(monkeypatch, tmp_path):
+    class Stuck:
+        pid, returncode = 4242, None
+        def poll(self): return None
+        def wait(self, timeout=None): return 0
+    killed = []
+    monkeypatch.setattr(cli, "BUILD_LIMIT", 0.3)
+    monkeypatch.setattr(cli.shutil, "which", lambda n: "/usr/bin/uv")
+    monkeypatch.setattr(cli.subprocess, "Popen", lambda *a, **k: Stuck())
+    monkeypatch.setattr(cli, "reader_up", lambda s: False)
+    monkeypatch.setattr(cli.os, "killpg", lambda pg, sig: killed.append((pg, sig)))
+    import pytest, signal
+    with pytest.raises(RuntimeError):
+        cli.start_reader(tmp_path / "s.sock")
+    assert (4242, signal.SIGTERM) in killed                 # its whole process group
+
+
+def test_an_exited_worker_is_never_signalled(monkeypatch):
+    class Gone:
+        pid = 4242
+        def poll(self): return 0
+    killed = []
+    monkeypatch.setattr(cli.os, "killpg", lambda pg, sig: killed.append(pg))
+    cli.stop_worker(Gone())
+    assert killed == []

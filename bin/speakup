@@ -8,7 +8,7 @@
   speakup speed [+|-|0.7..2.0]
   speakup shortcut apply | remove     (used by the overlay plugin)
 """
-import fcntl, json, os, select, shlex, shutil, socket, subprocess, sys, time, tomllib
+import fcntl, json, os, select, shlex, shutil, signal, socket, subprocess, sys, time, tomllib
 from pathlib import Path
 
 # Everything runs from the plugin folder; the private-directory checks live beside the reader.
@@ -165,6 +165,22 @@ def reader_up(sock):
         s.close()
 
 
+def stop_worker(proc):
+    """End the uv process we started and everything under it (its own session/group)."""
+    for sig, wait in ((signal.SIGTERM, 5), (signal.SIGKILL, 5)):
+        if proc.poll() is not None:     # already exited and reaped: its ID may be reused
+            return
+        try:
+            os.killpg(proc.pid, sig)
+        except (ProcessLookupError, PermissionError):
+            return
+        try:
+            proc.wait(timeout=wait)
+            return
+        except subprocess.TimeoutExpired:
+            continue
+
+
 def start_reader(sock):
     """Start the reader detached through uv's frozen, hash-locked environment and wait for it."""
     uv = shutil.which("uv")
@@ -185,6 +201,7 @@ def start_reader(sock):
             raise RuntimeError(f"the reader failed to start (uv exit {code})")
         waited = time.monotonic() - t0
         if (code == 0 and waited > START_TIMEOUT) or waited > BUILD_LIMIT:
+            stop_worker(proc)           # don't leave it building or holding the reader lock
             raise RuntimeError(f"the reader didn't start within {int(waited)} seconds")
         time.sleep(0.2)
 
