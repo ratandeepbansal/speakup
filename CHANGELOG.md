@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.1.5
+
+- **Upgrade cleanup, the reader's cache folder:** entries in the old data folder's `__pycache__` are no longer accepted by name. Each must be a regular file, not a folder, link, pipe or device, of bounded size, with a compiled-Python header that matches the verified reader source. Anything else leaves the folder untouched.
+
 ## 3.1.4
 
 - **Upgrade cleanup, nothing in the old environment is trusted:** the cleanup now carries its own list of every file SpeakUp 2.x's installer created (`tools/legacy-v2-venv.sha256`, generated from the released lockfile), and each file must match it byte for byte, ignoring only the folder's location. `RECORD` files no longer vouch for anything; they're checked like every other file. Only regular files are read, without following links or waiting, so a pipe or device can't stall the cleanup. Compiled `.pyc` files must belong to a verified source file. Anything else means the folder is moved aside, not deleted.

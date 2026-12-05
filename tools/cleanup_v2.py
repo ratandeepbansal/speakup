@@ -13,7 +13,7 @@ DATA_ENTRIES = {"venv", "venv.new", "speakup.py", "private_run.py", "__pycache__
 # What `uv venv` creates at the top of an environment; anything else means it isn't ours.
 VENV_ENTRIES = {"bin", "lib", "lib64", "include", "share", "pyvenv.cfg", ".gitignore",
                 "CACHEDIR.TAG", ".lock"}
-PYCACHE = re.compile(r"(speakup|private_run)\.cpython-\d+\.pyc")
+PYCACHE = re.compile(r"(speakup|private_run)\.cpython-\d+(?:\.opt-[12])?\.pyc")
 
 
 def known():
@@ -62,18 +62,26 @@ def data_is_legacy(data, k):
         if name in names and not venv_is_speakups(data / name):
             return False, f"{name} isn't the environment SpeakUp created"
     if "__pycache__" in names:
-        extra = [n for n in os.listdir(data / "__pycache__") if not PYCACHE.fullmatch(n)]
-        if extra:
-            return False, f"__pycache__ holds files SpeakUp didn't create: {', '.join(sorted(extra))}"
+        bad = [n for n in os.listdir(data / "__pycache__")
+               if not reader_pyc_ok(data / "__pycache__" / n, data)]
+        if bad:
+            return False, f"__pycache__ holds files SpeakUp didn't create: {', '.join(sorted(bad))}"
     return True, ""
 
 
-# Files `uv venv` writes itself (they hold the environment's own paths, so no fixed hash).
-GENERATED = {"pyvenv.cfg", ".gitignore", "CACHEDIR.TAG", ".lock", "bin/activate_this.py",
-             "bin/activate", "bin/activate.bat", "bin/activate.csh", "bin/activate.fish",
-             "bin/activate.nu", "bin/activate.ps1", "bin/activate.xsh", "bin/deactivate.bat",
-             "bin/pydoc.bat"}
-PY_LINK = re.compile(r"bin/python(3(\.\d+)?)?")
+def reader_pyc_ok(path, data):
+    """A compiled copy of speakup.py or private_run.py (both already verified): a regular file,
+    not a link or folder, of bounded size, with a CPython header naming that source's size."""
+    m = PYCACHE.fullmatch(path.name)
+    if not m:
+        return False
+    try:
+        size = os.lstat(data / f"{m[1]}.py").st_size
+    except OSError:
+        return False
+    blob = _read_regular(path, 4 * size + 65536)
+    return (blob is not None and len(blob) >= 16 and blob[2:4] == b"\r\n"
+            and int.from_bytes(blob[12:16], "little") == size)
 
 
 VENV_MANIFEST = Path(__file__).resolve().with_name("legacy-v2-venv.sha256")

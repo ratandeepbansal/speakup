@@ -303,3 +303,37 @@ def test_shipped_manifest_lists_the_released_reader_environment():
     assert "lib/python3.12/site-packages/supertonic/__init__.py" in m
     assert "lib/python3.12/site-packages/supertonic-1.3.1.dist-info/RECORD" in m
     assert len(m) > 2000
+
+
+def _reader_pyc(home):
+    import py_compile
+    data = home / ".local/share/speakup"
+    py_compile.compile(str(data / "speakup.py"), cfile=str(data / "__pycache__/speakup.cpython-312.pyc"))
+    return data
+
+
+def test_genuine_reader_cache_is_removed(tmp_path):
+    home = legacy_home(tmp_path); data = _reader_pyc(home)
+    run(home)
+    assert not data.exists()
+
+
+def test_cache_entries_are_checked_by_type_and_content_not_name(tmp_path):
+    for make in ("dir", "text", "fifo", "link"):
+        home = legacy_home(tmp_path / make); data = _reader_pyc(home)
+        target = data / "__pycache__/private_run.cpython-312.pyc"
+        if make == "dir":
+            target.mkdir(); (target / "mine.txt").write_text("keep me")
+        elif make == "text":
+            target.write_text("my notes")
+        elif make == "fifo":
+            os.mkfifo(target)
+        else:
+            target.symlink_to(tmp_path)
+        signal.alarm(10)
+        try:
+            report, _ = run(home)
+        finally:
+            signal.alarm(0)
+        assert data.exists(), make
+        assert os.path.lexists(target), make
