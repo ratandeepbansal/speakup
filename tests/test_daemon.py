@@ -109,3 +109,13 @@ def test_startup_watchdog_ends_a_stalled_reader():
     ready2.set(); time.sleep(0.4)
     assert exits == []
     assert speakd.STARTUP_LIMIT <= 900
+
+
+def test_voice_envelope_tracks_loudness():
+    import numpy as np
+    sr = 1000
+    quiet, loud = np.zeros(sr // 2, np.float32), 0.5 * np.ones(sr // 2, np.float32)
+    env = speakd.envelope(np.concatenate([quiet, loud, quiet]), sr, fps=10)
+    assert len(env) == 15 and set(env) <= set("0123456789")
+    assert env[:5] == "00000" and env[5:10] == "99999" and env[10:] == "00000"
+    assert speakd.envelope(np.zeros(sr, np.float32), sr, fps=10) == "0" * 10   # silence stays dark

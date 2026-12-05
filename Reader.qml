@@ -26,6 +26,7 @@ Item {
   property string voice: "F1"
   property real speed: 1.0
   property real progress: 0       // 0..1 through the current sentence
+  property string env: ""         // the voice's loudness, one digit per 1/30 s (from the reader)
   property bool glowOn: true      // `glow = false` in config.toml keeps the edge still
 
   readonly property bool opened: status === "loading" || status === "speaking" || status === "empty"
@@ -71,6 +72,7 @@ Item {
     root.index = Number(p.index || 0)
     root.count = Number(p.count || 0)
     root.duration = Number(p.duration || 0)
+    root.env = String(p.env || "").replace(/[^0-9]/g, "").slice(0, 20000)
     root.started = Number(p.started || 0)
     if (p.voice) root.voice = String(p.voice).slice(0, 4)
     if (p.speed) root.speed = Number(p.speed)
@@ -153,34 +155,80 @@ Item {
     WlrLayershell.namespace: "speakup"
     mask: Region { item: card }
 
-    // Edge glow: a band of accent light travels the border while reading, with
-    // a soft halo behind it that breathes. It is the reader's signature, so it
-    // runs even when shell animations are off; `glow = false` keeps it still.
+    // Edge glow that follows the voice. While speaking, the bright band travels the
+    // border once per sentence (its position is how far through the sentence you are)
+    // and the halo swells with the voice's actual loudness. Loading is a slow comet;
+    // paused freezes the band and lets the halo sink to an ember. It is the reader's
+    // signature, so it runs even when shell animations are off; `glow = false` keeps it still.
     Item {
       id: glow
       readonly property int spread: Style.space(28)
       readonly property real r: Math.max(Style.cornerRadius, 0)
-      property real angle: 0
-      property real breath: 0.75
+      readonly property bool live: root.opened && root.glowOn
+      property real angle: 90         // gradient angles run counter-clockwise: 90 = top centre
+      property real level: 0.35       // halo strength 0..1, smoothed
+      property real ember: 0.22
       x: card.x - spread
       y: card.y - spread
       width: card.width + 2 * spread
       height: card.height + 2 * spread
-      opacity: root.opened ? (root.paused ? 0.35 : 1) : 0
+      opacity: root.opened ? 1 : 0
       scale: card.scale
       Behavior on opacity { NumberAnimation { duration: Style.duration(root.opened ? 240 : 120); easing.type: Easing.OutCubic } }
 
-      NumberAnimation on angle {
-        from: 0; to: 360
-        duration: 3200
-        loops: Animation.Infinite
-        running: root.opened && !root.paused && root.glowOn
+      // The angle (screen degrees, from the centre) of the point a fraction `p` of the
+      // way around the border, starting at top centre and running clockwise. Using
+      // distance along the edge keeps the band's speed even on a wide card.
+      function perimeterAngle(p) {
+        var w = card.width, h = card.height, per = 2 * (w + h)
+        var d = ((p % 1) + 1) % 1 * per, x, y
+        if (d < w / 2)               { x = d;                 y = -h / 2 }
+        else if (d < w / 2 + h)      { x = w / 2;             y = d - w / 2 - h / 2 }
+        else if (d < 1.5 * w + h)    { x = w / 2 - (d - w / 2 - h); y = h / 2 }
+        else if (d < 1.5 * w + 2 * h) { x = -w / 2;           y = h / 2 - (d - 1.5 * w - h) }
+        else                         { x = d - 1.5 * w - 2 * h - w / 2; y = -h / 2 }
+        return -Math.atan2(y, x) * 180 / Math.PI   // the gradient's angle runs counter-clockwise
       }
-      SequentialAnimation on breath {
+      property real lap: 0            // loading comet, 0..1 per lap
+
+      // Loading: one slow comet lap every 2.4 s.
+      onLapChanged: if (root.status === "loading") glow.angle = glow.perimeterAngle(glow.lap)
+      NumberAnimation on lap {
+        id: comet
+        from: 0; to: 1
+        duration: 2400
         loops: Animation.Infinite
-        running: root.opened && !root.paused && root.glowOn
-        NumberAnimation { to: 1.0; duration: 1400; easing.type: Easing.InOutSine }
-        NumberAnimation { to: 0.6; duration: 1400; easing.type: Easing.InOutSine }
+        running: glow.live && root.status === "loading"
+      }
+      // Paused: the halo breathes very slowly around a low ember.
+      SequentialAnimation on ember {
+        loops: Animation.Infinite
+        running: glow.live && root.paused
+        NumberAnimation { to: 0.30; duration: 2600; easing.type: Easing.InOutSine }
+        NumberAnimation { to: 0.16; duration: 2600; easing.type: Easing.InOutSine }
+      }
+      // Speaking: follow progress and loudness, rising fast and falling slowly.
+      Timer {
+        interval: 33
+        repeat: true
+        running: glow.live
+        onTriggered: {
+          var target
+          if (root.paused) {
+            target = glow.ember
+          } else if (root.status === "speaking" && root.duration > 0) {
+            glow.angle = glow.perimeterAngle(root.progress)
+            var t = (Date.now() - root.started - root.pausedFor) / 1000
+            var i = Math.floor(t * 30)
+            var d = i >= 0 && i < root.env.length ? root.env.charCodeAt(i) - 48 : 0
+            target = 0.18 + 0.82 * d / 9
+          } else if (root.status === "loading") {
+            target = 0.4
+          } else {
+            target = 0.3
+          }
+          glow.level += (target - glow.level) * (target > glow.level ? 0.55 : 0.12)
+        }
       }
 
       component Ring: Item {
@@ -201,12 +249,16 @@ Item {
             strokeGradient: ConicalGradient {
               centerX: card.width / 2; centerY: card.height / 2
               angle: glow.angle
-              GradientStop { position: 0.00; color: Commons.Color.accent }
-              GradientStop { position: 0.14; color: Util.alpha(Commons.Color.accent, 0.35) }
-              GradientStop { position: 0.32; color: Util.alpha(Commons.Color.accent, 0.08) }
-              GradientStop { position: 0.68; color: Util.alpha(Commons.Color.accent, 0.08) }
-              GradientStop { position: 0.86; color: Util.alpha(Commons.Color.accent, 0.35) }
-              GradientStop { position: 1.00; color: Commons.Color.accent }
+              // Positions run counter-clockwise from the head while the band travels
+              // clockwise, so the long tail (just above 0) trails behind it and only a
+              // short glow (just below 1) leads.
+              GradientStop { position: 0.00; color: Qt.lighter(Commons.Color.accent, 1.55) }
+              GradientStop { position: 0.035; color: Commons.Color.accent }
+              GradientStop { position: 0.14; color: Util.alpha(Commons.Color.accent, 0.45) }
+              GradientStop { position: 0.38; color: Util.alpha(Commons.Color.accent, 0.08) }
+              GradientStop { position: 0.90; color: Util.alpha(Commons.Color.accent, 0.06) }
+              GradientStop { position: 0.975; color: Util.alpha(Commons.Color.accent, 0.4) }
+              GradientStop { position: 1.00; color: Qt.lighter(Commons.Color.accent, 1.55) }
             }
           }
         }
@@ -223,8 +275,9 @@ Item {
         blur: 1.0
         blurMax: 64
         blurMultiplier: 0.6
-        brightness: 0.4
-        opacity: glow.breath
+        brightness: 0.2 + 0.45 * glow.level
+        opacity: root.glowOn ? 0.25 + 0.75 * glow.level : 0.75
+        scale: 1 + 0.035 * glow.level
       }
       MultiEffect {
         anchors.fill: edgeRing

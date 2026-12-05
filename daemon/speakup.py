@@ -135,6 +135,24 @@ def verified_model_dir(download=_download):
     return own
 
 
+ENV_FPS = 30                       # loudness steps per second sent to the overlay's glow
+
+
+def envelope(wav, sample_rate, fps=ENV_FPS):
+    """The voice's loudness as one digit (0-9) per 1/fps second, for the glow to follow.
+    Square-root scaled so soft syllables still register; silence stays 0."""
+    step = max(1, int(sample_rate / fps))
+    n = len(wav) // step
+    if n == 0:
+        return ""
+    rms = np.sqrt(np.mean(np.square(wav[:n * step].reshape(n, step)), axis=1))
+    peak = float(rms.max())
+    if peak < 1e-4:
+        return "0" * n
+    levels = np.rint(np.sqrt(rms / peak) * 9).astype(int)
+    return "".join(map(str, levels))
+
+
 # At higher speeds Supertonic's predicted length is too short for the sentence and the
 # last word gets clipped. Giving every clip this much extra time keeps it whole.
 END_MARGIN = 0.5
@@ -230,7 +248,9 @@ class Daemon:
                                            speed=float(self.conf["speed"]),
                                            total_steps=steps)
         pad = np.zeros(int(0.25 * self.tts.sample_rate), dtype=np.float32)  # pw-play can clip the last instant
-        pcm = (np.clip(np.concatenate([wav.reshape(-1), pad]), -1, 1) * 32767).astype("<i2")
+        voiced = np.concatenate([wav.reshape(-1), pad])
+        env = envelope(voiced, self.tts.sample_rate)
+        pcm = (np.clip(voiced, -1, 1) * 32767).astype("<i2")
         f = tempfile.NamedTemporaryFile(prefix="speakup-", suffix=".wav", dir=RUN, delete=False)
         try:
             with wave.open(f, "wb") as w:
@@ -240,7 +260,7 @@ class Daemon:
             f.close()
             os.unlink(f.name)               # never leave a half-written file behind
             raise
-        return f.name, len(pcm) / self.tts.sample_rate
+        return f.name, len(pcm) / self.tts.sample_rate, env
 
     def run(self, text, gen):
         parts = sentences(text)
@@ -278,7 +298,7 @@ class Daemon:
                     ready[i] = r; cv.notify_all()
 
         threading.Thread(target=producer, daemon=True).start()
-        self.push(status="loading", text=parts[0], index=0, count=len(parts), duration=0, started=0)
+        self.push(status="loading", text=parts[0], index=0, count=len(parts), duration=0, env="", started=0)
         for i, s in enumerate(parts):
             with cv:
                 while i not in ready and gen == self.gen and not failed:
@@ -287,10 +307,10 @@ class Daemon:
             if gen != self.gen or stalled:
                 break
             with cv:
-                path, secs = ready.pop(i)
+                path, secs, *more = ready.pop(i)
                 cv.notify_all()
             self.push(status="speaking", text=s, index=i, count=len(parts),
-                      duration=secs, started=time.time() * 1000)
+                      duration=secs, env=more[0] if more else "", started=time.time() * 1000)
             with self.plock:           # Stop can't slip between this check and the start
                 if gen != self.gen:
                     os.unlink(path)
@@ -301,7 +321,7 @@ class Daemon:
             if gen != self.gen:
                 break
         with cv:
-            for p, _ in ready.values():
+            for p, *_ in ready.values():
                 os.unlink(p)
             ready.clear()
         if gen == self.gen:
