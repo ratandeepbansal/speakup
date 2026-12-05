@@ -26,13 +26,26 @@ def legacy_home(tmp_path):
     return tmp_path
 
 
-def run(home, effective=None):
-    """effective: unit name -> (FragmentPath, DropInPaths) as systemd reports it."""
+def run(home, effective=None, stop_rc=0, active_after_stop=False):
+    """effective: unit name -> dict of systemd properties, or None when the query fails."""
     units = home / ".config/systemd/user"
-    effective = effective or {n: (str(units / n), "") for n in ("speakup.socket", "speakup.service")}
-    calls = []
-    report = c2.cleanup(home, systemctl=lambda *a: calls.append(a),
-                        unit_paths=lambda name: effective.get(name, ("", "")))
+    if effective is None:
+        effective = {n: {"FragmentPath": str(units / n), "DropInPaths": "", "ActiveState": "active"}
+                     for n in ("speakup.socket", "speakup.service")}
+    calls, stopped = [], set()
+    def systemctl(*a):
+        calls.append(a)
+        if a[0] in ("stop", "disable"):
+            if stop_rc == 0 and not active_after_stop:
+                stopped.add(a[-1])
+            return stop_rc
+        return 0
+    def unit_state(name):
+        st = effective.get(name, {"FragmentPath": "", "DropInPaths": "", "ActiveState": "inactive"})
+        if st is None:
+            return None
+        return dict(st, ActiveState="inactive") if name in stopped else st
+    report = c2.cleanup(home, systemctl=systemctl, unit_state=unit_state)
     return report, calls
 
 
@@ -104,9 +117,30 @@ def test_venv_without_supertonic_keeps_the_folder(tmp_path):
 def test_unit_systemd_loads_from_elsewhere_is_not_stopped(tmp_path):
     home = legacy_home(tmp_path)
     units = home / ".config/systemd/user"
-    report, calls = run(home, {"speakup.socket": ("/etc/systemd/user/speakup.socket", ""),
-                               "speakup.service": (str(units / "speakup.service"),
-                                                   str(units / "speakup.service.d/override.conf"))})
+    report, calls = run(home, {
+        "speakup.socket": {"FragmentPath": "/etc/systemd/user/speakup.socket", "DropInPaths": "",
+                           "ActiveState": "active"},
+        "speakup.service": {"FragmentPath": str(units / "speakup.service"),
+                            "DropInPaths": str(units / "speakup.service.d/override.conf"),
+                            "ActiveState": "active"}})
     assert calls == []                                          # neither is stopped
     assert (units / "speakup.socket").exists() and (units / "speakup.service").exists()
     assert sum("left alone" in line for line in report) >= 2
+
+
+def test_failed_query_leaves_units_and_data_alone(tmp_path):
+    home = legacy_home(tmp_path)
+    report, calls = run(home, {"speakup.socket": None, "speakup.service": None})
+    assert calls == []
+    assert (home / ".config/systemd/user/speakup.socket").exists()
+    assert (home / ".config/systemd/user/speakup.service").exists()
+    assert (home / ".local/share/speakup").exists()          # the reader may still be running
+
+
+def test_failed_stop_keeps_the_unit_and_its_files(tmp_path):
+    for kw in ({"stop_rc": 1}, {"active_after_stop": True}):
+        home = legacy_home(tmp_path / str(len(kw) + list(kw)[0].__len__()))
+        report, _ = run(home, **kw)
+        assert (home / ".config/systemd/user/speakup.service").exists(), kw
+        assert (home / ".local/share/speakup").exists(), kw
+        assert any("still" in line or "couldn't stop" in line for line in report), kw

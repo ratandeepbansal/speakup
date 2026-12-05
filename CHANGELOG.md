@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.0.5
+
+- **Upgrade cleanup, systemd status:** if the systemd query fails (non-zero exit, or `FragmentPath`, `DropInPaths` or `ActiveState` missing), the unit is left alone instead of being treated as unloaded. After stopping a unit, the cleanup checks the exit status and asks systemd again; unless the unit is confirmed inactive, its file stays. The old data folder is kept whenever `speakup.service` can't be confirmed inactive.
+
 ## 3.0.4
 
 - **Upgrade cleanup, data folder:** the folder is removed only if the old reader script `speakup.py` is present and matches a released version. Each environment must look like the one SpeakUp created: only the top-level entries `uv venv` makes, with Supertonic installed. `__pycache__` may hold only SpeakUp's compiled files. Anything else keeps the folder.

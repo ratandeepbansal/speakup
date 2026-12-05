@@ -76,19 +76,32 @@ def venv_is_speakups(venv):
     return any(p.is_dir() for p in venv.glob("lib/python3.*/site-packages/supertonic"))
 
 
+RUNNING = {"active", "activating", "deactivating", "reloading", "refreshing"}
+
+
 def _systemctl(*args):
-    subprocess.run(["systemctl", "--user", *args], capture_output=True)
+    """Run systemctl --user; returns its exit status."""
+    try:
+        return subprocess.run(["systemctl", "--user", *args], capture_output=True, timeout=30).returncode
+    except (OSError, subprocess.SubprocessError):
+        return 1
 
 
-def _unit_paths(name):
-    """Where systemd actually loads the unit from, and any drop-ins layered on it."""
-    r = subprocess.run(["systemctl", "--user", "show", "-p", "FragmentPath", "-p", "DropInPaths", name],
-                       capture_output=True, text=True)
+def _unit_state(name):
+    """systemd's view of a unit: where it loads it from, drop-ins and whether it runs.
+    None when the query fails, so a failure is never mistaken for an unloaded unit."""
+    try:
+        r = subprocess.run(["systemctl", "--user", "show", "-p", "FragmentPath", "-p", "DropInPaths",
+                            "-p", "ActiveState", name], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
     props = dict(line.split("=", 1) for line in r.stdout.splitlines() if "=" in line)
-    return props.get("FragmentPath", "").strip(), props.get("DropInPaths", "").strip()
+    if r.returncode != 0 or not {"FragmentPath", "DropInPaths", "ActiveState"} <= props.keys():
+        return None
+    return {k: v.strip() for k, v in props.items()}
 
 
-def cleanup(home, systemctl=_systemctl, unit_paths=_unit_paths):
+def cleanup(home, systemctl=_systemctl, unit_state=_unit_state):
     k, report = known(), []
     home = Path(home)
     units = home / ".config/systemd/user"
@@ -98,20 +111,29 @@ def cleanup(home, systemctl=_systemctl, unit_paths=_unit_paths):
         path = units / name
         if not os.path.lexists(path):
             continue
-        fragment, dropins = unit_paths(name)
         if not regular_file_matches(path, k.get(f"unit:{name}", set())):
             report.append(f"left alone {path}: it isn't the unit SpeakUp installed")
-        elif fragment not in ("", str(path)) or dropins:
+            continue
+        st = unit_state(name)
+        if st is None:
+            report.append(f"left alone {path}: couldn't ask systemd about {name}")
+            continue
+        fragment, dropins = st["FragmentPath"], st["DropInPaths"]
+        if fragment not in ("", str(path)) or dropins:
             # systemd is running a different definition (another path, a mask, or drop-ins):
             # stopping it would stop something that isn't SpeakUp's.
             report.append(f"left alone {path}: systemd loads {name} from "
                           f"{fragment or 'elsewhere'}{' with drop-ins ' + dropins if dropins else ''}")
-        else:
-            if fragment:                # loaded from exactly this file: safe to stop
-                systemctl(*stop)
-            path.unlink()
-            removed_unit = True
-            report.append(f"removed {path}")
+            continue
+        if fragment:                    # loaded from exactly this file: stop it, then confirm
+            rc = systemctl(*stop)
+            after = unit_state(name)
+            if rc != 0 or after is None or after["ActiveState"] in RUNNING:
+                report.append(f"left alone {path}: couldn't stop {name}, it may still be running")
+                continue
+        path.unlink()
+        removed_unit = True
+        report.append(f"removed {path}")
     if removed_unit:
         systemctl("daemon-reload")
 
@@ -125,7 +147,10 @@ def cleanup(home, systemctl=_systemctl, unit_paths=_unit_paths):
 
     data = home / ".local/share/speakup"
     if os.path.lexists(data):
+        svc = unit_state("speakup.service")
         ok, why = data_is_legacy(data, k)
+        if ok and (svc is None or svc["ActiveState"] in RUNNING):
+            ok, why = False, "the old reader may still be running from it"
         if ok:
             shutil.rmtree(data)
             report.append(f"removed {data}")
