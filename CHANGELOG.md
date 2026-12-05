@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.1.3
+
+- **Upgrade cleanup, package provenance:** only the packages a released SpeakUp installed are trusted: the exact name and version from every 1.x/2.x `requirements.lock`, now listed in `tools/legacy-v2-packages.txt`. A package you added, or a different version of a known one, vouches for nothing, even if its own hashes are consistent. Its files count as unverified, so the old folder is moved aside instead of deleted.
+
 ## 3.1.2
 
 - **Upgrade cleanup, nested files:** every file inside the old environment must now be accounted for before anything is deleted. Package files must be listed in their package's `RECORD` with a matching SHA-256, compiled `.pyc` files must sit next to a verified source file, and only the files `uv venv` generates are accepted by name. If anything else is there, such as a file you added under `lib` or `share`, nothing is deleted: the old folder is moved aside to `~/.local/share/speakup.moved-aside.<time>`, and the cleanup says so.

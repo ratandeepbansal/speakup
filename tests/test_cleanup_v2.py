@@ -229,3 +229,25 @@ def test_unverifiable_environment_is_moved_aside_not_deleted(tmp_path):
     kept = list((home / ".local/share").glob("speakup.moved-aside.*"))
     assert len(kept) == 1 and (kept[0] / "venv/share/keep.md").read_text() == "mine"
     assert any(str(kept[0]) in line for line in report)
+
+
+def _fake_package(site, name, version, files):
+    import base64, hashlib
+    di = site / f"{name}-{version}.dist-info"; di.mkdir()
+    lines = []
+    for rel, data in files.items():
+        (site / rel).parent.mkdir(parents=True, exist_ok=True); (site / rel).write_bytes(data)
+        d = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode()
+        lines.append(f"{rel},sha256={d},{len(data)}")
+    (di / "RECORD").write_text("\n".join(lines + [f"{di.name}/RECORD,,"]) + "\n")
+
+
+def test_packages_speakup_never_shipped_are_not_trusted(real_venv, tmp_path):
+    v = tmp_path / "venv"; _sh.copytree(real_venv, v, symlinks=True)
+    site = next(v.glob("lib/python3.*/site-packages"))
+    _fake_package(site, "userpkg", "1.0", {"userpkg/__init__.py": b"x = 1\n"})      # valid RECORD
+    _fake_package(site, "numpy", "0.0.1", {"numpy_fake/core.py": b"y = 2\n"})       # wrong version
+    found = c2.unverified_files(v)
+    assert any("userpkg/__init__.py" in p for p in found)
+    assert any("numpy_fake/core.py" in p for p in found)
+    assert c2.unverified_files(real_venv) == []          # idna 3.21 is a shipped package

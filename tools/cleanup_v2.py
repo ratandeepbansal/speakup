@@ -76,11 +76,33 @@ GENERATED = {"pyvenv.cfg", ".gitignore", "CACHEDIR.TAG", ".lock", "bin/activate_
 PY_LINK = re.compile(r"bin/python(3(\.\d+)?)?")
 
 
+PACKAGES = Path(__file__).resolve().with_name("legacy-v2-packages.txt")
+
+
+def _norm(name):
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def legacy_packages():
+    """(normalized name, version) of every package a released SpeakUp installed."""
+    out = set()
+    for line in PACKAGES.read_text().splitlines():
+        if "==" in line and not line.startswith("#"):
+            name, version = line.strip().split("==", 1)
+            out.add((_norm(name), version))
+    return out
+
+
 def _record_hashes(venv):
     """Every installed file as its package's RECORD lists it: venv-relative path -> sha256 hex
-    ("" for the RECORD file itself, which can't list its own hash)."""
-    out = {}
+    ("" for the RECORD file itself, which can't list its own hash). Only packages a released
+    SpeakUp installed are trusted; another package's RECORD vouches for nothing, so its files
+    stay unverified however consistent its own hashes are."""
+    out, allowed = {}, legacy_packages()
     for record in venv.glob("lib/python3.*/site-packages/*.dist-info/RECORD"):
+        name, _, version = record.parent.name[:-len(".dist-info")].rpartition("-")
+        if (_norm(name), version) not in allowed:
+            continue
         site = record.parent.parent
         for line in record.read_text(errors="replace").splitlines():
             parts = line.rsplit(",", 2)
