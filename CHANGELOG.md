@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.2.2
+
+- **Uninstall:** displaced and restored versions of the bindings are compared as raw bytes, so a save that isn't valid UTF-8 can't crash the helper after the swap. Any unexpected error after the swap goes through the recovery path and reports where the save is. A bindings file that can't be decoded is left alone before anything is touched.
+
 ## 2.2.1
 
 - **Uninstall:** every outcome after the swap is reported with where each version of the file now is. If putting a concurrent save back fails, the displaced file gets a visible name (`bindings.lua.speakup-recovered.<time>`). The message then says that the shortcut was removed, what the active file holds, and where the save is (exit code 4). The helper prints its own messages, so the uninstaller can't misreport the outcome.

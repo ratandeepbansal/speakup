@@ -41,7 +41,8 @@ def exchange(a, b):
 
 
 def read(path):
-    with open(path) as f:
+    """Raw bytes: comparisons never depend on the file decoding cleanly."""
+    with open(path, "rb") as f:
         return f.read()
 
 
@@ -62,6 +63,11 @@ def keep_visible(hidden, path):
 
 
 def replace_if_unchanged(path, original, new, _before_swap=None):
+    """`original` and `new` are bytes; see _replace for the guarantees."""
+    return _replace(path, original, new, _before_swap)
+
+
+def _replace(path, original, new, _before_swap):
     """Swap `new` in for `path` only if it still holds `original`.
 
     The swap is atomic, so the file it displaces is exactly the one that was
@@ -71,7 +77,7 @@ def replace_if_unchanged(path, original, new, _before_swap=None):
     directory = os.path.dirname(os.path.abspath(path))
     fd, tmp = tempfile.mkstemp(prefix=".bindings.speakup.", dir=directory)
     try:
-        with os.fdopen(fd, "w") as f:
+        with os.fdopen(fd, "wb") as f:
             f.write(new)
         shutil.copymode(path, tmp)
         if _before_swap:
@@ -83,7 +89,7 @@ def replace_if_unchanged(path, original, new, _before_swap=None):
 
     try:
         displaced = read(tmp)
-    except OSError as e:
+    except Exception as e:
         where = keep_visible(tmp, path)
         return Outcome(4, f"Removed the shortcut, but couldn't check the previous {path} ({e}). "
                           f"It is kept at {where}.", where)
@@ -92,21 +98,21 @@ def replace_if_unchanged(path, original, new, _before_swap=None):
         backup = f"{path}.bak.{int(time.time())}"
         try:
             os.rename(tmp, backup)
-        except OSError:
+        except Exception:
             backup = tmp
         return Outcome(0, f"Removed the shortcut. The previous file is kept at {backup}.", backup)
 
     # A save landed after we read the file: swap it back into place.
     try:
         exchange(tmp, path)
-    except OSError as e:
+    except Exception as e:
         where = keep_visible(tmp, path)
         return Outcome(4, f"A save made during uninstall was displaced and couldn't be put back ({e}). "
                           f"{path} now has the SpeakUp shortcut removed from the older text; "
                           f"your save is kept at {where}. Copy any edits you need from it.", where)
     try:
         back = read(tmp)
-    except OSError:
+    except Exception:
         back = None
     if back == new:
         os.unlink(tmp)
@@ -119,17 +125,17 @@ def replace_if_unchanged(path, original, new, _before_swap=None):
 
 if __name__ == "__main__":
     path = sys.argv[1]
-    original = open(path).read()
+    original = read(path)
     try:
-        new = remove_block(original)
-    except ValueError:
+        new = remove_block(original.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
         print(f"The SpeakUp block in {path} was edited or is incomplete, so the file was left alone. "
               "Remove the lines between '-- >>> speakup' and '-- <<< speakup' yourself.")
         sys.exit(1)
     if new is None:
         sys.exit(2)
     try:
-        outcome = replace_if_unchanged(path, original, new)
+        outcome = replace_if_unchanged(path, original, new.encode("utf-8"))
     except OSError as e:                        # the swap itself failed: nothing changed
         print(f"Couldn't update {path} safely ({e}), so it was left alone.")
         sys.exit(1)
