@@ -1,0 +1,241 @@
+import QtQuick
+import Quickshell
+import Quickshell.Wayland
+import qs.Commons
+import qs.Commons as Commons
+import qs.Ui
+
+// The reader shows the sentence it is speaking, lighting each word as it goes.
+// Spoken words take the full text colour; upcoming words wait at low contrast.
+Item {
+  id: root
+
+  property string status: "idle"
+  property string text: ""
+  property int index: 0
+  property int count: 0
+  property real duration: 0       // seconds of audio for this sentence
+  property real started: 0        // epoch ms the sentence began
+  property bool paused: false
+  property real pausedAt: 0
+  property real pausedFor: 0      // ms spent paused within this sentence
+  property string voice: "F1"
+  property real speed: 1.0
+  property real progress: 0       // 0..1 through the current sentence
+
+  readonly property bool opened: status === "loading" || status === "speaking" || status === "empty"
+  readonly property color ink: Commons.Color.popups.text
+  readonly property int pad: Style.space(18)
+  readonly property int cardWidth: Style.space(560)
+  // StyledText ignores alpha, so the waiting words get a solid colour mixed on the card.
+  readonly property string dimHex: {
+    var c = Qt.tint(Commons.Color.background, Util.alpha(root.ink, 0.38))
+    function h(v) { var s = Math.round(v * 255).toString(16); return s.length < 2 ? "0" + s : s }
+    return "#" + h(c.r) + h(c.g) + h(c.b)
+  }
+  readonly property var words: root.text.split(/(\s+)/)
+
+  function esc(s) {
+    return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;")
+  }
+
+  // Lights words by share of characters spoken: a fair stand-in for timing
+  // when the model gives none.
+  readonly property string rendered: {
+    var total = root.text.length, upto = total * root.progress, seen = 0, lit = "", dim = ""
+    for (var i = 0; i < words.length; i++) {
+      var w = words[i]
+      if (seen + w.length / 2 <= upto) lit += w; else dim += w
+      seen += w.length
+    }
+    return "<font color='" + String(ink) + "'>" + esc(lit) + "</font>"
+         + "<font color='" + root.dimHex + "'>" + esc(dim) + "</font>"
+  }
+
+  function update(json) {
+    var p
+    try { p = JSON.parse(json) } catch (e) { return }
+    var newSentence = Number(p.started || 0) !== root.started
+    var wasPaused = root.paused
+    root.status = String(p.status || "idle")
+    root.text = String(p.text || "").slice(0, 600)
+    root.index = Number(p.index || 0)
+    root.count = Number(p.count || 0)
+    root.duration = Number(p.duration || 0)
+    root.started = Number(p.started || 0)
+    root.voice = String(p.voice || "F1").slice(0, 4)
+    root.speed = Number(p.speed || 1)
+    if (newSentence) { root.pausedFor = 0; root.progress = 0 }
+    root.paused = !!p.paused
+    if (root.paused && !wasPaused) root.pausedAt = Date.now()
+    if (!root.paused && wasPaused) root.pausedFor += Date.now() - root.pausedAt
+    if (root.status === "empty") emptyTimer.restart()
+  }
+
+  function send(args) { Quickshell.execDetached(["speakup"].concat(args)) }
+
+  Timer {
+    id: emptyTimer
+    interval: 1600
+    onTriggered: if (root.status === "empty") root.status = "idle"
+  }
+
+  Timer {
+    interval: 40
+    repeat: true
+    running: root.status === "speaking" && !root.paused && root.duration > 0
+    onTriggered: root.progress = Math.min(1, (Date.now() - root.started - root.pausedFor) / (root.duration * 1000))
+  }
+
+  ShellIpc {
+    target: "speakup"
+    function update(json: string): string { root.update(json); return "ok" }
+    function state(): string { return root.status }
+  }
+
+  OverlayWindow {
+    shown: root.opened
+    shownKeyboardFocus: WlrKeyboardFocus.None
+    WlrLayershell.namespace: "speakup"
+    mask: Region { item: card }
+
+    BorderSurface {
+      id: card
+      width: root.cardWidth
+      height: card.borderTop + root.pad + body.height + Style.space(14) + controls.height + root.pad + card.borderBottom
+      anchors.horizontalCenter: parent.horizontalCenter
+      anchors.bottom: parent.bottom
+      anchors.bottomMargin: Style.space(110)
+      color: Util.alpha(Commons.Color.background, 0.97)
+      borderSpec: Border.surfaceSpec("popups", "border", Commons.Color.popups.border, Math.max(1, Style.space(2)))
+      radius: Style.cornerRadius
+      opacity: root.opened ? 1 : 0
+      scale: root.opened ? 1 : 0.97
+      Behavior on opacity { NumberAnimation { duration: Style.duration(root.opened ? 180 : 120); easing.type: Easing.OutCubic } }
+      Behavior on scale { NumberAnimation { duration: Style.duration(180); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut } }
+
+      // The sentence, in a three-line window that scrolls with the reading
+      // so the spoken word stays in view, however long the sentence is.
+      Item {
+        id: body
+        x: card.borderLeft + root.pad
+        y: card.borderTop + root.pad
+        width: card.width - card.borderLeft - card.borderRight - 2 * root.pad
+        height: Math.min(sentence.contentHeight, sentence.lineH * 3)
+        clip: true
+
+        Text {
+          id: sentence
+          readonly property real lineH: sentence.contentHeight / Math.max(1, sentence.lineCount)
+          width: parent.width
+          y: {
+            if (sentence.lineCount <= 3) return 0
+            var line = Math.floor(root.progress * sentence.lineCount)
+            var top = Math.max(0, Math.min(line - 1, sentence.lineCount - 3))
+            return -top * sentence.lineH
+          }
+          Behavior on y { NumberAnimation { duration: Style.duration(220); easing.type: Easing.OutCubic } }
+          textFormat: root.status === "speaking" ? Text.StyledText : Text.PlainText
+          text: root.status === "empty" ? "Select some text first, then press Super + Ctrl + /"
+              : root.status === "speaking" ? root.rendered
+              : root.text
+          color: root.status === "speaking" ? root.ink : Util.alpha(root.ink, 0.5)
+          font.family: Style.font.family
+          font.pixelSize: Style.font.title
+          lineHeight: 1.18
+          wrapMode: Text.WordWrap
+
+          // While the first sentence is being voiced, the text breathes once a second.
+          SequentialAnimation on opacity {
+            running: root.status === "loading"
+            loops: Animation.Infinite
+            alwaysRunToEnd: true
+            NumberAnimation { to: 0.55; duration: Style.duration(500); easing.type: Easing.InOutSine }
+            NumberAnimation { to: 1; duration: Style.duration(500); easing.type: Easing.InOutSine }
+          }
+        }
+      }
+
+      Item {
+        id: controls
+        visible: root.status !== "empty"
+        x: card.borderLeft + root.pad
+        y: body.y + body.height + Style.space(14)
+        width: body.width
+        height: visible ? Style.space(26) : 0
+
+        component Chip: Rectangle {
+          id: chip
+          property string label: ""
+          property string hint: ""
+          property bool strong: false
+          signal clicked()
+          signal wheel(int dir)
+          height: Style.space(26)
+          width: Math.max(height, chipText.implicitWidth + Style.space(16))
+          radius: Math.min(Style.cornerRadius, height / 2)
+          color: mouse.containsMouse ? Util.alpha(root.ink, 0.12) : (strong ? Util.alpha(Commons.Color.accent, 0.18) : "transparent")
+          border.width: strong ? 0 : 1
+          border.color: Util.alpha(root.ink, 0.16)
+          Text {
+            id: chipText
+            anchors.centerIn: parent
+            textFormat: Text.PlainText
+            text: chip.label
+            color: chip.strong ? Commons.Color.accent : root.ink
+            font.family: Style.font.family
+            font.pixelSize: Style.font.body
+            font.bold: chip.strong
+          }
+          MouseArea {
+            id: mouse
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: chip.clicked()
+            onWheel: function(e) { chip.wheel(e.angleDelta.y > 0 ? 1 : -1) }
+          }
+        }
+
+        Row {
+        spacing: Style.space(6)
+        anchors.left: parent.left
+        Chip {
+          strong: true
+          label: "Voice " + root.voice
+          onClicked: root.send(["voice", "next"])
+          onWheel: function(d) { root.send(["voice", d > 0 ? "prev" : "next"]) }
+        }
+        Chip { label: "−"; onClicked: root.send(["speed", "-"]) }
+        Text {
+          anchors.verticalCenter: parent.verticalCenter
+          textFormat: Text.PlainText
+          text: Commons.I18n.formatNumber(root.speed, 2) + "×"
+          color: root.ink
+          font.family: Style.font.family
+          font.pixelSize: Style.font.body
+        }
+        Chip { label: "+"; onClicked: root.send(["speed", "+"]) }
+        }
+
+        Row {
+          id: endGroup
+          anchors.right: parent.right
+          spacing: Style.space(6)
+          Text {
+            anchors.verticalCenter: parent.verticalCenter
+            visible: root.count > 1
+            textFormat: Text.PlainText
+            text: (root.index + 1) + " of " + root.count
+            color: Util.alpha(root.ink, 0.55)
+            font.family: Style.font.family
+            font.pixelSize: Style.font.body
+            rightPadding: Style.space(6)
+          }
+          Chip { label: root.paused ? "Resume" : "Pause"; onClicked: root.send(["pause"]) }
+          Chip { label: "Stop"; onClicked: root.send(["stop"]) }
+        }
+      }
+    }
+  }
+}

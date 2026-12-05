@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# Installs the SpeakUp reader. Safe to run again.
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+DATA="$HOME/.local/share/speakup"
+UNITS="$HOME/.config/systemd/user"
+BINDINGS="$HOME/.config/hypr/bindings.lua"
+KEY="SUPER + CTRL + SLASH"
+
+say() { printf '\033[1m%s\033[0m\n' "$*"; }
+
+for cmd in uv wl-paste pw-play omarchy-shell; do
+  command -v "$cmd" >/dev/null || { echo "Missing '$cmd'. Install it and run this again." >&2; exit 1; }
+done
+
+say "Setting up the reader in $DATA"
+mkdir -p "$DATA" "$UNITS" "$HOME/.local/bin"
+[[ -x "$DATA/venv/bin/python" ]] || uv venv -q -p 3.12 "$DATA/venv"
+VIRTUAL_ENV="$DATA/venv" uv pip install -q --upgrade supertonic
+install -m 644 "$HERE/daemon/speakup.py" "$DATA/speakup.py"
+install -m 755 "$HERE/bin/speakup" "$HOME/.local/bin/speakup"
+
+say "Installing the on-demand service"
+install -m 644 "$HERE/systemd/speakup.socket" "$HERE/systemd/speakup.service" "$UNITS/"
+systemctl --user daemon-reload
+systemctl --user stop speakup.service 2>/dev/null || true
+systemctl --user enable --now speakup.socket
+
+say "Adding the shortcut"
+if grep -q '# >>> speakup' "$BINDINGS" 2>/dev/null; then
+  echo "Shortcut already set up."
+elif omarchy menu keybindings --print 2>/dev/null | grep -q '^SUPER CTRL + SLASH '; then
+  echo "Super + Ctrl + / is already used. Add your own binding to $BINDINGS, for example:"
+  echo "  o.bind(\"SUPER + ALT + R\", \"Read selection aloud\", \"speakup\")"
+else
+  cp "$BINDINGS" "$BINDINGS.bak.$(date +%s)"
+  cat >> "$BINDINGS" <<LUA
+
+# >>> speakup
+o.bind("$KEY", "Read selection aloud", "$HOME/.local/bin/speakup")
+# <<< speakup
+LUA
+  hyprctl reload >/dev/null && hyprctl configerrors
+fi
+
+say "Turning on the overlay"
+PLUGIN_ID="$(jq -r .id "$HERE/manifest.json")"
+omarchy plugin enable "$PLUGIN_ID" >/dev/null 2>&1 || true
+omarchy restart shell >/dev/null 2>&1 || true
+
+say "Done. Select text anywhere and press Super + Ctrl + /"
+echo "The voice model (~400 MB) downloads the first time you use it."
