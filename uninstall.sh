@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Removes the SpeakUp reader. The overlay itself: omarchy plugin remove ratandeepbansal.speakup
+# Removes the SpeakUp reader. The overlay itself: omarchy plugin remove io.github.ratandeepbansal.speakup
 set -euo pipefail
 BINDINGS="$HOME/.config/hypr/bindings.lua"
 

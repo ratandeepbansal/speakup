@@ -9,6 +9,13 @@ BINDINGS="$HOME/.config/hypr/bindings.lua"
 KEY="SUPER + CTRL + SLASH"
 
 say() { printf '\033[1m%s\033[0m\n' "$*"; }
+# Ask before changing user config. --yes answers yes; no terminal means no.
+ask() {
+  [[ ${ASSUME_YES:-0} == 1 ]] && return 0
+  [[ -t 0 ]] || return 1
+  read -r -p "$1 [Y/n] " a; [[ -z $a || $a == [yY]* ]]
+}
+[[ ${1:-} == "--yes" || ${1:-} == "-y" ]] && ASSUME_YES=1
 
 for cmd in uv wl-paste pw-play omarchy-shell; do
   command -v "$cmd" >/dev/null || { echo "Missing '$cmd'. Install it and run this again." >&2; exit 1; }
@@ -33,6 +40,9 @@ if grep -qF -e '-- >>> speakup' "$BINDINGS" 2>/dev/null; then
 elif omarchy menu keybindings --print 2>/dev/null | grep -q '^SUPER CTRL + SLASH '; then
   echo "Super + Ctrl + / is already used. Add your own binding to $BINDINGS, for example:"
   echo "  o.bind(\"SUPER + ALT + R\", \"Read selection aloud\", \"speakup\")"
+elif ! ask "Add the Super + Ctrl + / shortcut to $BINDINGS? (a backup is made first)"; then
+  echo "Skipped. To add it yourself, put this in $BINDINGS:"
+  echo "  o.bind(\"$KEY\", \"Read selection aloud\", \"$HOME/.local/bin/speakup\")"
 else
   cp "$BINDINGS" "$BINDINGS.bak.$(date +%s)"
   cat >> "$BINDINGS" <<LUA

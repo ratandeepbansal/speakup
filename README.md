@@ -14,7 +14,7 @@ While it reads, a small bar at the bottom of the screen shows the sentence and l
 
 ```bash
 omarchy plugin add https://github.com/ratandeepbansal/speakup.git --enable
-~/.config/omarchy/plugins/ratandeepbansal.speakup/install.sh
+~/.config/omarchy/plugins/io.github.ratandeepbansal.speakup/install.sh
 ```
 
 The installer:
@@ -56,8 +56,8 @@ Settings are saved in `~/.config/speakup/config.toml`, including `lang` for any 
 ## Uninstall
 
 ```bash
-~/.config/omarchy/plugins/ratandeepbansal.speakup/uninstall.sh
-omarchy plugin remove ratandeepbansal.speakup
+~/.config/omarchy/plugins/io.github.ratandeepbansal.speakup/uninstall.sh
+omarchy plugin remove io.github.ratandeepbansal.speakup
 ```
 
 ## License
