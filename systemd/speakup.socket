@@ -1,9 +1,0 @@
-[Unit]
-Description=SpeakUp reader socket
-
-[Socket]
-ListenStream=%t/speakup.sock
-SocketMode=0600
-
-[Install]
-WantedBy=sockets.target

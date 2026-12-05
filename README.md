@@ -14,34 +14,46 @@ While it reads, a small bar at the bottom of the screen shows the sentence and l
 
 ```bash
 omarchy plugin add https://github.com/ratandeepbansal/speakup.git --enable
-~/.config/omarchy/plugins/io.github.ratandeepbansal.speakup/install.sh
 ```
 
-The installer (it asks before changing your keybindings):
+That's all. Select some text anywhere and press **Super + Ctrl + /**.
 
-- sets up a private Python environment in `~/.local/share/speakup`
-- adds the `speakup` command
-- installs an on-demand systemd service
-- adds the Super + Ctrl + / shortcut to `~/.config/hypr/bindings.lua`
+The first press takes about a minute: uv builds SpeakUp's Python environment from the plugin's lockfile, and the voice model (about 400 MB) downloads from Hugging Face. After that, nothing leaves your machine.
 
-If that key is already taken, it leaves your bindings alone and tells you how to pick another.
-
-The voice model (about 400 MB) downloads from Hugging Face the first time you use it. After that, nothing leaves your machine.
+- **Nothing outside the plugin folder:** no installer, no background service, no edits to your config files.
+- **Shortcut:** the plugin adds it to Hyprland while it's running. If the key is already taken, it leaves your binding alone. To pick another key, add `shortcut = "SUPER + ALT + R"` to `~/.config/speakup/config.toml`, or `shortcut = ""` to turn it off. Then run `hyprctl reload`.
 
 Needs: `uv`, `wl-clipboard`, PipeWire (`pw-play`). All of them come with Omarchy.
 
+### Coming from SpeakUp 2
+
+Version 2 installed a service, a command and a block in `bindings.lua`. Version 3 doesn't need any of them. Remove them once, after updating:
+
+```bash
+~/.config/omarchy/plugins/io.github.ratandeepbansal.speakup/tools/cleanup-v2.sh
+```
+
+Until then, your old shortcut keeps working, and the plugin doesn't add a second one.
+
 ## Light when idle
 
-SpeakUp holds no memory when you're not using it. Systemd starts the reader on your first press, and it quits after 3 quiet minutes.
+SpeakUp holds no memory when you're not using it. Your first press starts the reader, and it quits after 3 quiet minutes.
 
 | | Time to first word |
 |---|---|
+| Very first press (environment and model download) | about a minute |
 | First press after a break (model loads) | about 5 s |
 | Presses within 3 minutes | about 1.5 s |
 
 Long text starts playing as soon as the first sentence is ready. The rest is rendered while you listen.
 
 ## Command line
+
+The plugin doesn't add a terminal command. To get one:
+
+```bash
+ln -s ~/.config/omarchy/plugins/io.github.ratandeepbansal.speakup/bin/speakup ~/.local/bin/speakup
+```
 
 ```bash
 speakup                  # read the selection, or stop if reading
@@ -59,14 +71,19 @@ Your voice and speed are remembered between reads. Settings are saved in `~/.con
 - **Selection only:** the shortcut reads only what you've selected. If nothing is selected, it tells you so. It never falls back to your clipboard; use `speakup --clipboard` when you want that.
 - **Private hand-off:** text passes from the reader to the bar through a file only you can read (`$XDG_RUNTIME_DIR/speakup-state.json`, mode 0600). It never appears in command-line arguments other programs can list. SpeakUp refuses to run if that folder isn't private to you, and never falls back to `/tmp`.
 - **Limits:** one request holds up to 50,000 characters. The reader prepares at most three sentences of audio ahead and stops working while paused, so a long article never fills memory.
-- **Pinned dependencies:** `install.sh` installs exact versions from `requirements.lock` and checks every download against its recorded hash.
+- **Pinned dependencies:** the reader always runs as `uv run --frozen --script`, which installs only the exact versions in `daemon/speakup.py.lock` and checks every download against its recorded hash.
 
 ## Uninstall
 
 ```bash
-~/.config/omarchy/plugins/io.github.ratandeepbansal.speakup/uninstall.sh
 omarchy plugin remove io.github.ratandeepbansal.speakup
 ```
+
+This removes the shortcut and the code. Three things stay, in case you reinstall:
+
+- the voice model, `~/.cache/supertonic3` (about 400 MB)
+- uv's cached environment: `uv cache clean` removes it, along with uv's other caches
+- your settings, `~/.config/speakup`
 
 ## License
 

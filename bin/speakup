@@ -6,12 +6,23 @@
   speakup stop | pause | state
   speakup voice [next|prev|F1..F5|M1..M5]
   speakup speed [+|-|0.7..2.0]
+  speakup shortcut apply | remove     (used by the overlay plugin)
 """
-import json, os, select, socket, subprocess, sys, time, tomllib
+import fcntl, json, os, select, shlex, shutil, socket, subprocess, sys, time, tomllib
+from pathlib import Path
 
-# The shared private-directory checks live beside the reader.
-sys.path.insert(0, os.environ.get("SPEAKUP_LIB", os.path.expanduser("~/.local/share/speakup")))
+# Everything runs from the plugin folder; the private-directory checks live beside the reader.
+PLUGIN_DIR = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PLUGIN_DIR / "daemon"))
 import private_run  # noqa: E402
+
+CONF = os.path.expanduser("~/.config/speakup/config.toml")
+DEFAULT_SHORTCUT = "SUPER + CTRL + SLASH"
+SHORTCUT_DESC = "Read selection aloud (SpeakUp)"
+MODS = {"SHIFT": 1, "CAPS": 2, "CTRL": 4, "CONTROL": 4, "ALT": 8, "MOD2": 16, "MOD3": 32,
+        "SUPER": 64, "WIN": 64, "LOGO": 64, "MOD4": 64, "MOD5": 128}
+BUILD_LIMIT = 900                 # while uv is still building/downloading, wait this long at most
+START_TIMEOUT = 90                # first run builds the environment and loads the model
 
 MAX_CHARS = 50_000
 MAX_READ = MAX_CHARS * 4          # bytes read from the selection: enough for 50k UTF-8 chars
@@ -47,22 +58,134 @@ def paste(primary):
 
 def saved_settings():
     try:
-        with open(os.path.expanduser("~/.config/speakup/config.toml"), "rb") as f:
+        with open(CONF, "rb") as f:
             c = tomllib.load(f)
         return {k: c[k] for k in ("voice", "speed", "glow") if k in c}
     except Exception:
         return {}
 
 
-def cold():
-    """True when the reader isn't running yet, so the model has to load first."""
-    r = subprocess.run(["systemctl", "--user", "is-active", "--quiet", "speakup.service"])
-    return r.returncode != 0
+def configured_shortcut():
+    """The key combination from config.toml; "" turns the shortcut off."""
+    try:
+        with open(CONF, "rb") as f:
+            value = tomllib.load(f).get("shortcut", DEFAULT_SHORTCUT)
+        return value if isinstance(value, str) else DEFAULT_SHORTCUT
+    except (OSError, ValueError):
+        return DEFAULT_SHORTCUT
+
+
+def parse_keys(keys):
+    """'SUPER + CTRL + SLASH' -> (68, 'SLASH'). Only letters, digits and _ pass, so the
+    value can never break out of the Lua string it is placed in."""
+    parts = [p.strip() for p in keys.split("+")]
+    if not all(p and p.replace("_", "").isalnum() and p.isascii() for p in parts):
+        raise ValueError(f"not a key combination: {keys!r}")
+    mods, rest = 0, []
+    for p in parts:
+        if p.upper() in MODS:
+            mods |= MODS[p.upper()]
+        else:
+            rest.append(p)
+    if len(rest) != 1 or not mods:
+        raise ValueError(f"needs modifiers and exactly one key: {keys!r}")
+    return mods, rest[0].upper()
+
+
+def normalize_keys(keys):
+    """Validated, canonical spelling: only this form is ever placed in Lua."""
+    parse_keys(keys)
+    return " + ".join(p.strip().upper() for p in keys.split("+"))
+
+
+def plan_shortcut(binds, keys):
+    """'bind' when the combination is free, 'rebind' when it is already ours, 'skip' otherwise."""
+    mods, key = parse_keys(keys)
+    taken = [b for b in binds if b.get("modmask") == mods and str(b.get("key", "")).upper() == key]
+    if not taken:
+        return "bind"
+    return "rebind" if all(b.get("description") == SHORTCUT_DESC for b in taken) else "skip"
+
+
+def lua_bind(keys):
+    keys = normalize_keys(keys)
+    cmd = "python3 -I " + shlex.quote(str(PLUGIN_DIR / "bin" / "speakup"))
+    lua_cmd = cmd.replace("\\", "\\\\").replace('"', '\\"')
+    return f'hl.bind("{keys}", hl.dsp.exec_cmd("{lua_cmd}"), {{ description = "{SHORTCUT_DESC}" }})'
+
+
+def shortcut(action):
+    """Add or remove the runtime Hyprland binding; never touches a binding that isn't ours."""
+    # Apply and remove can run at once (shell start, config reload, hot reload):
+    # one at a time, so the key never ends up bound twice or not at all.
+    lock = os.open(private_run.runtime_dir() / "speakup-shortcut.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return _shortcut(action)
+    finally:
+        os.close(lock)
+
+
+def _shortcut(action):
+    keys = configured_shortcut().strip()
+    if not keys:
+        action = "remove"
+        keys = DEFAULT_SHORTCUT
+    keys = normalize_keys(keys)
+    binds = json.loads(subprocess.run(["hyprctl", "binds", "-j"], capture_output=True,
+                                      text=True, timeout=5).stdout or "[]")
+    plan = plan_shortcut(binds, keys)
+    if action == "remove" or plan == "rebind":
+        if plan == "rebind":
+            subprocess.run(["hyprctl", "eval", f'hl.unbind("{keys}")'], capture_output=True, timeout=5)
+        if action == "remove":
+            return "removed" if plan == "rebind" else "nothing to remove"
+    if plan == "skip":
+        return f"{keys} is already bound; leaving it alone"
+    out = subprocess.run(["hyprctl", "eval", lua_bind(keys)], capture_output=True, text=True, timeout=5)
+    return f"bound {keys}" if out.stdout.strip() == "ok" else f"bind failed: {out.stdout.strip()}"
+
+
+def reader_up(sock):
+    """True when a reader is listening on the socket (a leftover file doesn't count)."""
+    s = socket.socket(socket.AF_UNIX)
+    s.settimeout(1)
+    try:
+        s.connect(str(sock))
+        return True
+    except OSError:
+        return False
+    finally:
+        s.close()
+
+
+def start_reader(sock):
+    """Start the reader detached through uv's frozen, hash-locked environment and wait for it."""
+    uv = shutil.which("uv")
+    if not uv:
+        raise RuntimeError("SpeakUp needs uv (pacman -S uv)")
+    proc = subprocess.Popen(
+        [uv, "run", "--frozen", "--script", str(PLUGIN_DIR / "daemon" / "speakup.py")],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        start_new_session=True)
+    # The first run builds the environment and downloads the model, which can take
+    # minutes on a slow connection: keep waiting while uv is alive and working.
+    t0 = time.monotonic()
+    while True:
+        if reader_up(sock):
+            return
+        code = proc.poll()
+        if code not in (None, 0):                 # 0 means another reader won the lock
+            raise RuntimeError(f"the reader failed to start (uv exit {code})")
+        waited = time.monotonic() - t0
+        if (code == 0 and waited > START_TIMEOUT) or waited > BUILD_LIMIT:
+            raise RuntimeError(f"the reader didn't start within {int(waited)} seconds")
+        time.sleep(0.2)
 
 
 def reading(run):
     """True when the running reader last reported it is reading or loading."""
-    if cold():
+    if not reader_up(run / private_run.SOCK_NAME):
         return False
     try:
         with open(run / private_run.STATE_NAME) as f:
@@ -87,6 +210,13 @@ def fail(title, body):
 
 
 def main(a):
+    if a[:1] == ["shortcut"]:
+        try:
+            print(shortcut(a[1] if len(a) > 1 else "apply"))
+            return 0
+        except (OSError, ValueError, subprocess.SubprocessError, private_run.NoPrivateDir) as e:
+            print(f"shortcut: {e}", file=sys.stderr)
+            return 1
     try:
         run = private_run.runtime_dir()
     except private_run.NoPrivateDir as e:
@@ -109,17 +239,31 @@ def main(a):
 
     if "text" in msg:
         msg["text"] = msg["text"][:MAX_CHARS]
-        if msg["text"].strip() and cold():
-            show_loading(run, msg["text"])
     try:
+        if not reader_up(sock):
+            if msg["cmd"] in ("stop", "pause", "state"):
+                print(json.dumps({"ok": True, "status": "idle"}))   # nothing running, nothing to do
+                return 0
+            if "text" in msg and not msg["text"].strip():
+                # Show the "select some text first" notice without starting the reader.
+                private_run.write_state(run, {"status": "empty", "text": "", **saved_settings(), "at": time.time()})
+                print(json.dumps({"ok": True, "status": "empty"}))
+                return 0
+            if "text" in msg:
+                show_loading(run, msg["text"])
+            start_reader(sock)
         private_run.check_socket(sock)
         s = socket.socket(socket.AF_UNIX)
         s.settimeout(90)                       # first read after idle waits for the model
         s.connect(str(sock))
         s.sendall(json.dumps(msg, ensure_ascii=False).encode() + b"\n")
         print(s.makefile().readline().strip())
-    except (OSError, private_run.NoPrivateDir) as e:
-        return fail("Reader isn't available", f"{e}. Check: systemctl --user status speakup.socket")
+    except (OSError, RuntimeError, private_run.NoPrivateDir) as e:
+        try:
+            private_run.write_state(run, {"status": "idle", **saved_settings(), "at": time.time()})
+        except OSError:
+            pass                                    # never leave the bar stuck on "loading"
+        return fail("Reader isn't available", str(e))
     return 0
 
 

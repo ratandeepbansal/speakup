@@ -21,7 +21,88 @@ def test_selection_read_is_capped():
 
 def test_shortcut_stops_without_reading_selection(monkeypatch, tmp_path):
     (tmp_path / cli.private_run.STATE_NAME).write_text('{"status": "speaking"}')
-    monkeypatch.setattr(cli, "cold", lambda: False)
+    monkeypatch.setattr(cli, "reader_up", lambda sock: True)
     assert cli.reading(tmp_path) is True
-    monkeypatch.setattr(cli, "cold", lambda: True)          # reader not running: nothing to stop
+    monkeypatch.setattr(cli, "reader_up", lambda sock: False)   # reader not running: nothing to stop
     assert cli.reading(tmp_path) is False
+
+
+def test_reader_up_follows_the_listener(tmp_path):
+    import socket
+    sock = tmp_path / "s.sock"
+    assert cli.reader_up(sock) is False                     # missing
+    srv = socket.socket(socket.AF_UNIX); srv.bind(str(sock)); srv.listen()
+    assert cli.reader_up(sock) is True                      # listening
+    srv.close()
+    assert sock.exists() and cli.reader_up(sock) is False   # stale file, nobody listening
+
+
+def test_plugin_dir_holds_the_reader():
+    assert (cli.PLUGIN_DIR / "daemon" / "speakup.py").is_file()
+
+
+def test_parse_keys():
+    assert cli.parse_keys("SUPER + CTRL + SLASH") == (68, "SLASH")
+    assert cli.parse_keys("super+alt+r") == (72, "R")
+    import pytest
+    for bad in ("SUPER + CTRL", 'SUPER + "x"', "SUPER + ) + os.execute"):
+        with pytest.raises(ValueError):
+            cli.parse_keys(bad)
+
+
+def _bind(mm, key, desc):
+    return {"modmask": mm, "key": key, "description": desc}
+
+
+def test_plan_shortcut():
+    keys = "SUPER + CTRL + SLASH"
+    assert cli.plan_shortcut([], keys) == "bind"
+    assert cli.plan_shortcut([_bind(68, "SLASH", cli.SHORTCUT_DESC)], keys) == "rebind"
+    assert cli.plan_shortcut([_bind(68, "SLASH", "Read selection aloud")], keys) == "skip"   # v2 block
+    assert cli.plan_shortcut([_bind(68, "slash", "Something else")], keys) == "skip"        # user's own
+    assert cli.plan_shortcut([_bind(68, "V", "Clipboard")], keys) == "bind"
+
+
+def test_lua_bind_quotes_the_command():
+    lua = cli.lua_bind("SUPER + CTRL + SLASH")
+    assert lua.startswith('hl.bind("SUPER + CTRL + SLASH", hl.dsp.exec_cmd(')
+    assert f'description = "{cli.SHORTCUT_DESC}"' in lua
+    assert str(cli.PLUGIN_DIR / "bin" / "speakup") in lua and "python3 -I" in lua
+
+
+def test_start_reader_waits_while_the_build_is_still_running(monkeypatch, tmp_path):
+    sock = tmp_path / "s.sock"
+    class Slow:                                     # uv still building after the start timeout
+        returncode = None
+        def poll(self): return None
+    t0 = time.monotonic()
+    monkeypatch.setattr(cli, "START_TIMEOUT", 0.3)
+    monkeypatch.setattr(cli.shutil, "which", lambda n: "/usr/bin/uv")
+    monkeypatch.setattr(cli.subprocess, "Popen", lambda *a, **k: Slow())
+    monkeypatch.setattr(cli, "reader_up", lambda s: time.monotonic() - t0 > 1.0)
+    cli.start_reader(sock)                          # must not raise at 0.3 s
+
+
+def test_shortcut_changes_are_serialized(monkeypatch, tmp_path):
+    import fcntl, os
+    monkeypatch.setattr(cli.private_run, "runtime_dir", lambda: tmp_path)
+    monkeypatch.setattr(cli, "configured_shortcut", lambda: "SUPER + CTRL + SLASH")
+    held = []
+    def fake_run(args, **k):
+        fd = os.open(tmp_path / "speakup-shortcut.lock", os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB); held.append(False)
+        except BlockingIOError:
+            held.append(True)
+        finally:
+            os.close(fd)
+        class R: stdout = "[]" if "binds" in args else "ok"
+        return R()
+    monkeypatch.setattr(cli.subprocess, "run", fake_run)
+    cli.shortcut("apply")
+    assert held and all(held)
+
+
+def test_keys_are_normalized_before_reaching_lua():
+    assert cli.normalize_keys(" super+ctrl +slash\n") == "SUPER + CTRL + SLASH"
+    assert cli.lua_bind("super+ctrl+slash").startswith('hl.bind("SUPER + CTRL + SLASH",')

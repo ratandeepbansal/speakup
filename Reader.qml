@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Effects
 import QtQuick.Shapes
 import Quickshell
+import Quickshell.Hyprland
 import Quickshell.Io
 import Quickshell.Wayland
 import qs.Commons
@@ -81,7 +82,40 @@ Item {
     if (root.status === "empty") emptyTimer.restart()
   }
 
-  function send(args) { Quickshell.execDetached(["speakup"].concat(args)) }
+  // Everything runs from the plugin folder: the client sits beside this file.
+  readonly property string client: decodeURIComponent(Qt.resolvedUrl("bin/speakup").toString().replace(/^file:\/\//, ""))
+  function send(args) { Quickshell.execDetached(["python3", "-I", root.client].concat(args)) }
+
+  // The shortcut is a runtime Hyprland binding: added here, never written to any file.
+  // boundKeys is the canonical key text the client bound (validated there), so unloading
+  // can unbind it without the plugin's files: `omarchy plugin remove` deletes them at once.
+  property string boundKeys: ""
+  Process {
+    id: applyShortcut
+    command: ["python3", "-I", root.client, "shortcut", "apply"]
+    stdout: StdioCollector {
+      onStreamFinished: {
+        var m = /^bound ([A-Z0-9_ +]+)$/.exec(text.trim())
+        root.boundKeys = m ? m[1] : ""
+      }
+    }
+  }
+  Component.onCompleted: applyShortcut.running = true
+  Component.onDestruction: {
+    if (root.boundKeys !== "")
+      Quickshell.execDetached(["hyprctl", "eval", 'hl.unbind("' + root.boundKeys + '")'])
+  }
+  Timer {
+    id: rebindTimer
+    interval: 300                       // let the reload finish before binding again
+    onTriggered: applyShortcut.running = true
+  }
+  Connections {
+    target: Hyprland
+    function onRawEvent(event) {
+      if (event && String(event.name) === "configreloaded") rebindTimer.restart()
+    }
+  }
 
   Timer {
     id: emptyTimer

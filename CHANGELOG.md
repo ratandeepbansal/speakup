@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.0.0
+
+- **One-command install:** `omarchy plugin add … --enable` is the whole setup. There's no installer, systemd service, `~/.local/bin` command or `bindings.lua` edit any more.
+- **Reader:** runs from the plugin folder with `uv run --frozen --script`, against the hash-locked `daemon/speakup.py.lock`. Pressing the shortcut starts it, and a lock file makes sure only one runs. It still quits after 3 idle minutes.
+- **Shortcut:** added to Hyprland at runtime by the plugin, re-added after config reloads, and removed when the plugin is disabled or removed. A combination that's already bound is left alone. Set `shortcut` in `config.toml` to change it, or `""` to turn it off.
+- **Upgrading from 2.x:** `tools/cleanup-v2.sh` removes the old service, command and shortcut block (with the same byte-safe checks the uninstaller used).
+- **Removed:** `install.sh`, `uninstall.sh`, `requirements.in`, `requirements.lock` and `systemd/`.
+
 ## 2.2.2
 
 - **Uninstall:** displaced and restored versions of the bindings are compared as raw bytes, so a save that isn't valid UTF-8 can't crash the helper after the swap. Any unexpected error after the swap goes through the recovery path and reports where the save is. A bindings file that can't be decoded is left alone before anything is touched.
