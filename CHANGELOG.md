@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.0.1
+
+- **Shortcut removal:** disabling or removing the plugin now disables only SpeakUp's own binding handle in Hyprland, never the key combination. If another binding has taken over the same keys since, it stays bound and working. The client's `shortcut remove` works the same way.
+
 ## 3.0.0
 
 - **One-command install:** `omarchy plugin add … --enable` is the whole setup. There's no installer, systemd service, `~/.local/bin` command or `bindings.lua` edit any more.

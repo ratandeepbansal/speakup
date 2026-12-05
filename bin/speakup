@@ -19,6 +19,10 @@ import private_run  # noqa: E402
 CONF = os.path.expanduser("~/.config/speakup/config.toml")
 DEFAULT_SHORTCUT = "SUPER + CTRL + SLASH"
 SHORTCUT_DESC = "Read selection aloud (SpeakUp)"
+# The binding's handle lives in Hyprland's Lua state as speakup_shortcut. Removing means
+# disabling exactly that handle, never unbinding the key combination, so a binding someone
+# else has put on the same keys since is left alone. A config reload drops both.
+UNBIND_LUA = "if speakup_shortcut then speakup_shortcut:set_enabled(false) speakup_shortcut = nil end"
 MODS = {"SHIFT": 1, "CAPS": 2, "CTRL": 4, "CONTROL": 4, "ALT": 8, "MOD2": 16, "MOD3": 32,
         "SUPER": 64, "WIN": 64, "LOGO": 64, "MOD4": 64, "MOD5": 128}
 BUILD_LIMIT = 900                 # while uv is still building/downloading, wait this long at most
@@ -111,7 +115,7 @@ def lua_bind(keys):
     keys = normalize_keys(keys)
     cmd = "python3 -I " + shlex.quote(str(PLUGIN_DIR / "bin" / "speakup"))
     lua_cmd = cmd.replace("\\", "\\\\").replace('"', '\\"')
-    return f'hl.bind("{keys}", hl.dsp.exec_cmd("{lua_cmd}"), {{ description = "{SHORTCUT_DESC}" }})'
+    return f'speakup_shortcut = hl.bind("{keys}", hl.dsp.exec_cmd("{lua_cmd}"), {{ description = "{SHORTCUT_DESC}" }})'
 
 
 def shortcut(action):
@@ -134,12 +138,12 @@ def _shortcut(action):
     keys = normalize_keys(keys)
     binds = json.loads(subprocess.run(["hyprctl", "binds", "-j"], capture_output=True,
                                       text=True, timeout=5).stdout or "[]")
+    if action == "remove":
+        subprocess.run(["hyprctl", "eval", UNBIND_LUA], capture_output=True, timeout=5)
+        return "removed"
     plan = plan_shortcut(binds, keys)
-    if action == "remove" or plan == "rebind":
-        if plan == "rebind":
-            subprocess.run(["hyprctl", "eval", f'hl.unbind("{keys}")'], capture_output=True, timeout=5)
-        if action == "remove":
-            return "removed" if plan == "rebind" else "nothing to remove"
+    if plan == "rebind":
+        subprocess.run(["hyprctl", "eval", UNBIND_LUA], capture_output=True, timeout=5)
     if plan == "skip":
         return f"{keys} is already bound; leaving it alone"
     out = subprocess.run(["hyprctl", "eval", lua_bind(keys)], capture_output=True, text=True, timeout=5)

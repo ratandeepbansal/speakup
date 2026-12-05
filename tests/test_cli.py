@@ -65,7 +65,7 @@ def test_plan_shortcut():
 
 def test_lua_bind_quotes_the_command():
     lua = cli.lua_bind("SUPER + CTRL + SLASH")
-    assert lua.startswith('hl.bind("SUPER + CTRL + SLASH", hl.dsp.exec_cmd(')
+    assert lua.startswith('speakup_shortcut = hl.bind("SUPER + CTRL + SLASH", hl.dsp.exec_cmd(')
     assert f'description = "{cli.SHORTCUT_DESC}"' in lua
     assert str(cli.PLUGIN_DIR / "bin" / "speakup") in lua and "python3 -I" in lua
 
@@ -105,4 +105,12 @@ def test_shortcut_changes_are_serialized(monkeypatch, tmp_path):
 
 def test_keys_are_normalized_before_reaching_lua():
     assert cli.normalize_keys(" super+ctrl +slash\n") == "SUPER + CTRL + SLASH"
-    assert cli.lua_bind("super+ctrl+slash").startswith('hl.bind("SUPER + CTRL + SLASH",')
+    assert cli.lua_bind("super+ctrl+slash").startswith('speakup_shortcut = hl.bind("SUPER + CTRL + SLASH",')
+
+
+def test_unload_only_disables_our_own_binding():
+    assert cli.lua_bind("SUPER + CTRL + SLASH").startswith("speakup_shortcut = hl.bind(")
+    # Never unbind by key combination: that would also remove someone else's binding on it.
+    assert "hl.unbind" not in cli.UNBIND_LUA and "set_enabled(false)" in cli.UNBIND_LUA
+    qml = (cli.PLUGIN_DIR / "Reader.qml").read_text()
+    assert cli.UNBIND_LUA in qml and "hl.unbind" not in qml

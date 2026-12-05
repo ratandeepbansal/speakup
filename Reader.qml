@@ -87,24 +87,16 @@ Item {
   function send(args) { Quickshell.execDetached(["python3", "-I", root.client].concat(args)) }
 
   // The shortcut is a runtime Hyprland binding: added here, never written to any file.
-  // boundKeys is the canonical key text the client bound (validated there), so unloading
-  // can unbind it without the plugin's files: `omarchy plugin remove` deletes them at once.
-  property string boundKeys: ""
+  // Unloading disables only SpeakUp's own binding handle in Hyprland's Lua state; it never
+  // unbinds the key combination, so a binding that has replaced it is left alone. It runs
+  // hyprctl directly because `omarchy plugin remove` deletes the plugin files at once.
   Process {
     id: applyShortcut
     command: ["python3", "-I", root.client, "shortcut", "apply"]
-    stdout: StdioCollector {
-      onStreamFinished: {
-        var m = /^bound ([A-Z0-9_ +]+)$/.exec(text.trim())
-        root.boundKeys = m ? m[1] : ""
-      }
-    }
   }
   Component.onCompleted: applyShortcut.running = true
-  Component.onDestruction: {
-    if (root.boundKeys !== "")
-      Quickshell.execDetached(["hyprctl", "eval", 'hl.unbind("' + root.boundKeys + '")'])
-  }
+  Component.onDestruction: Quickshell.execDetached(["hyprctl", "eval",
+    "if speakup_shortcut then speakup_shortcut:set_enabled(false) speakup_shortcut = nil end"])
   Timer {
     id: rebindTimer
     interval: 300                       // let the reload finish before binding again
