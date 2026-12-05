@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.2.0
+
+- **Shortcut:** while reading, the shortcut stops at once without reading the selection. The selection read has a 2-second limit as well as its size cap.
+- **Uninstall:** the new bindings file is swapped in atomically (`renameat2` `RENAME_EXCHANGE`). The displaced file is checked and kept as the backup. A save made in the meantime is swapped straight back, and one that raced the recovery is kept as a recovery file. Where atomic exchange isn't available, the file is left alone.
+
 ## 2.1.0
 
 - **Install:** every install builds a fresh environment from the hash-locked set and swaps it in. Nothing from an earlier install is reused.

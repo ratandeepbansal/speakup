@@ -30,21 +30,24 @@ def test_unsafe_or_edited_blocks_are_refused(text):
         remove_block(text)
 
 
-def test_replacement_keeps_a_save_made_meanwhile(tmp_path):
+def test_a_save_made_just_before_the_swap_is_put_back(tmp_path):
     f = tmp_path / "bindings.lua"
     original = f"a\n\n{BLOCK}\n"
     f.write_text(original)
     new = remove_block(original)
-    f.write_text(original + "o.bind(\"SUPER + J\", \"Saved meanwhile\", \"x\")\n")  # concurrent save
-    assert replace_if_unchanged(str(f), original, new) is False
-    assert "Saved meanwhile" in f.read_text() and "speakup" in f.read_text()
-    assert [p.name for p in tmp_path.iterdir()] == ["bindings.lua"]                # no staging leftovers
+    saved = original + 'o.bind("SUPER + J", "Saved meanwhile", "x")\n'
+    def concurrent_save():                        # an editor saves by renaming over the file
+        t = tmp_path / ".editor-tmp"; t.write_text(saved); os.replace(t, f)
+    assert replace_if_unchanged(str(f), original, new, _before_swap=concurrent_save) == "kept"
+    assert f.read_text() == saved
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["bindings.lua"]   # no staging leftovers
 
 
-def test_replacement_writes_backup_and_keeps_mode(tmp_path):
+def test_replacement_keeps_displaced_file_as_backup_and_keeps_mode(tmp_path):
     f = tmp_path / "bindings.lua"
     original = f"a\n\n{BLOCK}\n"
     f.write_text(original); os.chmod(f, 0o640)
-    assert replace_if_unchanged(str(f), original, remove_block(original)) is True
+    assert replace_if_unchanged(str(f), original, remove_block(original)) == "replaced"
     assert f.read_text() == "a\n" and f.stat().st_mode & 0o777 == 0o640
-    assert any(p.name.startswith("bindings.lua.bak.") for p in tmp_path.iterdir())
+    backups = [p for p in tmp_path.iterdir() if p.name.startswith("bindings.lua.bak.")]
+    assert len(backups) == 1 and backups[0].read_text() == original

@@ -7,7 +7,7 @@
   speakup voice [next|prev|F1..F5|M1..M5]
   speakup speed [+|-|0.7..2.0]
 """
-import json, os, socket, subprocess, sys, time, tomllib
+import json, os, select, socket, subprocess, sys, time, tomllib
 
 # The shared private-directory checks live beside the reader.
 sys.path.insert(0, os.environ.get("SPEAKUP_LIB", os.path.expanduser("~/.local/share/speakup")))
@@ -15,21 +15,34 @@ import private_run  # noqa: E402
 
 MAX_CHARS = 50_000
 MAX_READ = MAX_CHARS * 4          # bytes read from the selection: enough for 50k UTF-8 chars
+READ_TIMEOUT = 2.0                # seconds to wait for the selection before giving up
 
 
-def paste(primary):
-    """The selection (primary) or the clipboard, read only up to MAX_READ bytes.
-    Never falls back from one to the other."""
-    args = ["wl-paste", "--no-newline"] + (["--primary"] if primary else [])
+def read_capped(args, limit=MAX_READ, timeout=READ_TIMEOUT):
+    """Run args and return at most `limit` bytes of its output, within `timeout` seconds."""
     try:
         p = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     except OSError:
-        return ""
+        return b""
+    data, deadline, fd = b"", time.monotonic() + timeout, p.stdout.fileno()
     try:
-        data = p.stdout.read(MAX_READ)
+        while len(data) < limit:
+            left = deadline - time.monotonic()
+            if left <= 0 or not select.select([fd], [], [], left)[0]:
+                break                          # stalled: use what arrived, if anything
+            chunk = os.read(fd, min(65536, limit - len(data)))
+            if not chunk:
+                break
+            data += chunk
     finally:
         p.kill(); p.wait()
-    return data.decode("utf-8", errors="ignore")[:MAX_CHARS]
+    return data
+
+
+def paste(primary):
+    """The selection (primary) or the clipboard. Never falls back from one to the other."""
+    args = ["wl-paste", "--no-newline"] + (["--primary"] if primary else [])
+    return read_capped(args).decode("utf-8", errors="ignore")[:MAX_CHARS]
 
 
 def saved_settings():
@@ -45,6 +58,17 @@ def cold():
     """True when the reader isn't running yet, so the model has to load first."""
     r = subprocess.run(["systemctl", "--user", "is-active", "--quiet", "speakup.service"])
     return r.returncode != 0
+
+
+def reading(run):
+    """True when the running reader last reported it is reading or loading."""
+    if cold():
+        return False
+    try:
+        with open(run / private_run.STATE_NAME) as f:
+            return json.load(f).get("status") in ("loading", "speaking")
+    except (OSError, ValueError):
+        return False
 
 
 def show_loading(run, text):
@@ -70,7 +94,8 @@ def main(a):
     sock = run / private_run.SOCK_NAME
 
     if not a:
-        msg = {"cmd": "toggle", "text": paste(primary=True)}
+        # Stop first: while reading, the shortcut never waits on the selection.
+        msg = {"cmd": "stop"} if reading(run) else {"cmd": "toggle", "text": paste(primary=True)}
     elif a[0] in ("-h", "--help"):
         print(__doc__); return 0
     elif a[0] in ("-c", "--clipboard"):

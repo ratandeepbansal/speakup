@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.ratandeepbansal.speakup",
   "name": "SpeakUp",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "author": "ratandeepbansal",
   "license": "MIT",
   "description": "Select text anywhere and hear it read aloud with on-device Supertonic voices. Shows a now-reading bar that lights each word as it's spoken.",

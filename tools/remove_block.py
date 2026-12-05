@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Remove SpeakUp's marked block from a Hyprland bindings file.
 
-Exit codes: 0 removed (a .bak copy is kept), 2 no block, 1 block missing a
-marker, ambiguous, or edited by the user (file left alone), 3 the file changed
-while we worked (left alone).
+Exit codes: 0 removed (the displaced file is kept as .bak), 2 no block,
+1 block missing a marker, ambiguous, edited by the user, or no atomic swap
+available (file left alone), 3 the file changed while we worked (the user's
+save is put back, and any save that raced the recovery is kept beside it).
 """
-import os, re, shutil, sys, tempfile, time
+import ctypes, os, re, shutil, sys, tempfile, time
 
 START, END = "-- >>> speakup", "-- <<< speakup"
 # The one line the installer writes between the markers.
@@ -30,25 +31,47 @@ def remove_block(text):
     return "\n".join(lines)
 
 
-def replace_if_unchanged(path, original, new):
-    """Write `new` over `path` only if it still holds `original`. Returns False if it moved on."""
+def exchange(a, b):
+    """Atomically swap two paths (Linux renameat2 RENAME_EXCHANGE)."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    AT_FDCWD, RENAME_EXCHANGE = -100, 2
+    if libc.renameat2(AT_FDCWD, os.fsencode(a), AT_FDCWD, os.fsencode(b), RENAME_EXCHANGE) != 0:
+        err = ctypes.get_errno()
+        raise OSError(err, os.strerror(err))
+
+
+def read(path):
+    with open(path) as f:
+        return f.read()
+
+
+def replace_if_unchanged(path, original, new, _before_swap=None):
+    """Swap `new` in for `path` only if it still holds `original`.
+
+    The swap is atomic, so the file it displaces is exactly the one that was
+    there; that file is then checked. If a save landed after we read the file,
+    it is swapped straight back. Returns "replaced", "kept" (their save restored),
+    or the path of a recovery file holding a save that arrived mid-recovery.
+    """
     directory = os.path.dirname(os.path.abspath(path))
     fd, tmp = tempfile.mkstemp(prefix=".bindings.speakup.", dir=directory)
-    try:
-        with os.fdopen(fd, "w") as f:
-            f.write(new)
-        shutil.copymode(path, tmp)
-        with open(path) as f:
-            if f.read() != original:              # someone saved meanwhile: keep their edit
-                os.unlink(tmp)
-                return False
-        shutil.copy2(path, f"{path}.bak.{int(time.time())}")
-        os.replace(tmp, path)
-        return True
-    except BaseException:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
-        raise
+    with os.fdopen(fd, "w") as f:
+        f.write(new)
+    shutil.copymode(path, tmp)
+    if _before_swap:
+        _before_swap()                          # tests: simulate a save right here
+    exchange(tmp, path)                         # path: new text; tmp: what was displaced
+    displaced = read(tmp)
+    if displaced == original:
+        os.rename(tmp, f"{path}.bak.{int(time.time())}")   # the backup is the displaced file
+        return "replaced"
+    exchange(tmp, path)                         # a save arrived: put it back
+    if read(tmp) == new:
+        os.unlink(tmp)
+        return "kept"
+    recovered = f"{path}.speakup-recovered.{int(time.time())}"
+    os.rename(tmp, recovered)                   # yet another save arrived meanwhile: keep it too
+    return recovered
 
 
 if __name__ == "__main__":
@@ -60,4 +83,13 @@ if __name__ == "__main__":
         sys.exit(1)
     if new is None:
         sys.exit(2)
-    sys.exit(0 if replace_if_unchanged(path, original, new) else 3)
+    try:
+        result = replace_if_unchanged(path, original, new)
+    except OSError as e:                        # no atomic exchange here: touch nothing
+        print(f"Couldn't update {path} safely ({e}).", file=sys.stderr)
+        sys.exit(1)
+    if result == "replaced":
+        sys.exit(0)
+    if result != "kept":
+        print(f"A save made during uninstall was kept in {result}.", file=sys.stderr)
+    sys.exit(3)
