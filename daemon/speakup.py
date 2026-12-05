@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""SpeakUp reader daemon (Supertonic TTS), started on demand by systemd.
+# /// script
+# requires-python = "==3.12.*"
+# dependencies = ["supertonic==1.3.1"]
+# ///
+"""SpeakUp reader (Supertonic TTS). The speakup client starts it on demand with
+`uv run --frozen --script`, which installs only the hash-locked set in
+speakup.py.lock; it exits after IDLE_EXIT seconds with nothing to do.
 
 Listens on $XDG_RUNTIME_DIR/speakup.sock for one-line JSON commands:
   {"cmd":"speak","text":"..."}  {"cmd":"toggle","text":"..."}
@@ -7,7 +13,7 @@ Listens on $XDG_RUNTIME_DIR/speakup.sock for one-line JSON commands:
   {"cmd":"speed","value":"+"|"-"|1.1} {"cmd":"state"}
 Publishes its state to the overlay through $XDG_RUNTIME_DIR/speakup-state.json (mode 0600).
 """
-import json, os, re, signal, socket, subprocess, sys, tempfile, threading, time, tomllib, wave
+import fcntl, json, os, re, signal, socket, subprocess, sys, tempfile, threading, time, tomllib, wave
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # run with -I: find our own module
@@ -72,6 +78,17 @@ def sentences(text):
         if re.search(r"\w", p):
             out.append(p)
     return out
+
+
+def acquire_single_instance(run_dir):
+    """Hold an exclusive lock so only one reader runs; None if another has it."""
+    fd = os.open(Path(run_dir) / "speakup.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        return None
+    return fd
 
 
 def listen_socket():
@@ -304,4 +321,7 @@ class Daemon:
 
 
 if __name__ == "__main__":
+    _lock = acquire_single_instance(RUN)
+    if _lock is None:
+        sys.exit(0)                     # a reader is already running
     Daemon().serve()

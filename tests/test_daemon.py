@@ -23,3 +23,15 @@ def test_busy_while_speaking_or_paused():
     assert not d.busy()
     d.state = {"status": "speaking"}; assert d.busy()
     d.state = {"status": "idle"}; d.paused = True; assert d.busy()
+
+
+def test_second_instance_is_refused(tmp_path):
+    import os
+    first = speakd.acquire_single_instance(tmp_path)
+    assert first is not None
+    assert speakd.acquire_single_instance(tmp_path) is None      # another reader holds it
+    assert (tmp_path / "speakup.lock").stat().st_mode & 0o777 == 0o600
+    os.close(first)
+    again = speakd.acquire_single_instance(tmp_path)
+    assert again is not None
+    os.close(again)

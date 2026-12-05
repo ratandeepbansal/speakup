@@ -1,9 +1,0 @@
-[Unit]
-Description=SpeakUp - Supertonic text-to-speech reader (starts on demand)
-Requires=speakup.socket
-After=speakup.socket pipewire.service
-
-[Service]
-ExecStart=%h/.local/share/speakup/venv/bin/python -I %h/.local/share/speakup/speakup.py
-Nice=5
-Restart=on-failure
