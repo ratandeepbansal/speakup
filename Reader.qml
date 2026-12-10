@@ -28,6 +28,12 @@ Item {
   property real progress: 0       // 0..1 through the current sentence
   property string env: ""         // the voice's loudness, one digit per 1/30 s (from the reader)
   property bool glowOn: true      // `glow = false` in config.toml keeps the edge still
+  // "bar" shows the sentence; "orb" shrinks the reader to a glowing circle with no text.
+  // Remembered in config.toml (`view`), so every read opens the way the last one was left.
+  property string view: "bar"
+  property real viewHoldUntil: 0  // a switch made here wins over older state for a moment
+  readonly property bool orb: root.view === "orb"
+  readonly property int orbSize: Style.space(60)
 
   readonly property bool opened: status === "loading" || status === "speaking" || status === "empty"
   readonly property color ink: Commons.Color.popups.text
@@ -77,16 +83,63 @@ Item {
     if (p.voice) root.voice = String(p.voice).slice(0, 4)
     if (p.speed) root.speed = Number(p.speed)
     if (p.glow !== undefined) root.glowOn = !!p.glow
+    if (p.view && Date.now() > root.viewHoldUntil) root.applyView(p.view === "orb" ? "orb" : "bar")
     if (newSentence) { root.pausedFor = 0; root.progress = 0 }
     root.paused = !!p.paused
     if (root.paused && !wasPaused) root.pausedAt = Date.now()
     if (!root.paused && wasPaused) root.pausedFor += Date.now() - root.pausedAt
-    if (root.status === "empty") emptyTimer.restart()
+    if (root.status === "empty") { emptyTimer.restart(); if (root.orb) shake.restart() }
   }
 
   // Everything runs from the plugin folder: the client sits beside this file.
   readonly property string client: decodeURIComponent(Qt.resolvedUrl("bin/speakup").toString().replace(/^file:\/\//, ""))
   function send(args) { Quickshell.execDetached(["python3", "-I", root.client].concat(args)) }
+  // Change shape at once; the reader saves the choice and echoes it back in its state.
+  // Turn the shape animation on before the size changes, so it always runs.
+  function applyView(v) {
+    if (v === root.view) return
+    card.morphing = true
+    morphDone.restart()
+    root.view = v
+  }
+  function setView(v) {
+    root.applyView(v)
+    root.viewHoldUntil = Date.now() + 1500
+    root.send(["view", v])
+  }
+
+  component Chip: Rectangle {
+    id: chip
+    property string label: ""
+    property bool strong: false
+    property bool small: false
+    signal clicked()
+    signal wheel(int dir)
+    height: small ? Style.space(22) : Style.space(26)
+    width: Math.max(height, chipText.implicitWidth + Style.space(small ? 12 : 16))
+    radius: Math.min(Style.cornerRadius, height / 2)
+    color: mouse.containsMouse ? Util.alpha(root.ink, 0.12) : (strong ? Util.alpha(Commons.Color.accent, 0.18) : "transparent")
+    border.width: strong ? 0 : 1
+    border.color: Util.alpha(root.ink, 0.16)
+    Text {
+      id: chipText
+      anchors.centerIn: parent
+      textFormat: Text.PlainText
+      text: chip.label
+      color: chip.strong ? Commons.Color.accent : root.ink
+      font.family: Style.font.family
+      font.pixelSize: chip.small ? Style.font.bodySmall : Style.font.body
+      font.bold: chip.strong
+    }
+    MouseArea {
+      id: mouse
+      anchors.fill: parent
+      hoverEnabled: true
+      cursorShape: Qt.PointingHandCursor
+      onClicked: chip.clicked()
+      onWheel: function(e) { chip.wheel(e.angleDelta.y > 0 ? 1 : -1) }
+    }
+  }
 
   // The shortcut is a runtime Hyprland binding: added here, never written to any file.
   // Unloading disables only SpeakUp's own binding handle in Hyprland's Lua state; it never
@@ -153,7 +206,10 @@ Item {
     shown: root.opened
     shownKeyboardFocus: WlrKeyboardFocus.None
     WlrLayershell.namespace: "speakup"
-    mask: Region { item: card }
+    mask: Region {
+      item: card
+      Region { item: capsule.shown ? capsule : null }
+    }
 
     // Edge glow that follows the voice. While speaking, the bright band travels the
     // border once per sentence (its position is how far through the sentence you are)
@@ -163,7 +219,7 @@ Item {
     Item {
       id: glow
       readonly property int spread: Style.space(28)
-      readonly property real r: Math.max(Style.cornerRadius, 0)
+      readonly property real r: Math.max(card.radius, 0)
       readonly property bool live: root.opened && root.glowOn
       property real angle: 90         // gradient angles run counter-clockwise: 90 = top centre
       property real level: 0.35       // halo strength 0..1, smoothed
@@ -180,6 +236,7 @@ Item {
       // way around the border, starting at top centre and running clockwise. Using
       // distance along the edge keeps the band's speed even on a wide card.
       function perimeterAngle(p) {
+        if (root.orb && !card.morphing) return 90 - 360 * (((p % 1) + 1) % 1)   // a circle: even angle
         var w = card.width, h = card.height, per = 2 * (w + h)
         var d = ((p % 1) + 1) % 1 * per, x, y
         if (d < w / 2)               { x = d;                 y = -h / 2 }
@@ -284,11 +341,46 @@ Item {
 
     BorderSurface {
       id: card
-      width: root.cardWidth
-      height: card.borderTop + root.pad + body.height + Style.space(14) + controls.height + root.pad + card.borderBottom
+      // Changes shape between the bar and the orb: the text fades first, then the size
+      // and corners move together; going back, the text returns once the shape settles.
+      property bool morphing: false
+      readonly property real barHeight: card.borderTop + root.pad + body.height + Style.space(14) + controls.height + root.pad + card.borderBottom
+      width: root.orb ? root.orbSize : root.cardWidth
+      height: root.orb ? root.orbSize : card.barHeight
+      Timer { id: morphDone; interval: Style.duration(340); onTriggered: card.morphing = false }
+      Behavior on width {
+        enabled: card.morphing
+        SequentialAnimation {
+          PauseAnimation { duration: root.orb ? Style.duration(80) : 0 }
+          NumberAnimation { duration: Style.duration(240); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut }
+        }
+      }
+      Behavior on height {
+        enabled: card.morphing
+        SequentialAnimation {
+          PauseAnimation { duration: root.orb ? Style.duration(80) : 0 }
+          NumberAnimation { duration: Style.duration(240); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut }
+        }
+      }
+      Behavior on radius {
+        enabled: card.morphing
+        SequentialAnimation {
+          PauseAnimation { duration: root.orb ? Style.duration(80) : 0 }
+          NumberAnimation { duration: Style.duration(240); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut }
+        }
+      }
       anchors.horizontalCenter: parent.horizontalCenter
       anchors.bottom: parent.bottom
       anchors.bottomMargin: Style.space(110)
+      z: 1                            // above the orb's controls capsule, which sits behind it
+      // "Nothing selected" in the orb: one short shake, beside the hint above it.
+      SequentialAnimation {
+        id: shake
+        NumberAnimation { target: card; property: "anchors.horizontalCenterOffset"; to: -Style.space(6); duration: 50 }
+        NumberAnimation { target: card; property: "anchors.horizontalCenterOffset"; to: Style.space(6); duration: 80 }
+        NumberAnimation { target: card; property: "anchors.horizontalCenterOffset"; to: -Style.space(3); duration: 70 }
+        NumberAnimation { target: card; property: "anchors.horizontalCenterOffset"; to: 0; duration: 60 }
+      }
       color: Util.alpha(Commons.Color.background, 0.97)
       // The theme's own border, dimmed while the glow runs so the travelling
       // light is what lights the edge.
@@ -297,7 +389,7 @@ Item {
         if (!root.glowOn) return spec
         return { color: Commons.Color.muted, widths: spec.widths, gradient: null }   // the track the light runs along
       }
-      radius: Style.cornerRadius
+      radius: root.orb ? root.orbSize / 2 : Style.cornerRadius
       opacity: root.opened ? 1 : 0
       scale: root.opened ? 1 : 0.97
       Behavior on opacity { NumberAnimation { duration: Style.duration(root.opened ? 180 : 120); easing.type: Easing.OutCubic } }
@@ -309,9 +401,17 @@ Item {
         id: body
         x: card.borderLeft + root.pad
         y: card.borderTop + root.pad
-        width: card.width - card.borderLeft - card.borderRight - 2 * root.pad
+        width: root.cardWidth - card.borderLeft - card.borderRight - 2 * root.pad
         height: Math.min(sentence.contentHeight, sentence.lineH * 3)
         clip: true
+        opacity: root.orb ? 0 : 1
+        visible: opacity > 0
+        Behavior on opacity {
+          SequentialAnimation {
+            PauseAnimation { duration: root.orb ? 0 : Style.duration(240) }
+            NumberAnimation { duration: Style.duration(root.orb ? 80 : 140) }
+          }
+        }
 
         Text {
           id: sentence
@@ -347,44 +447,12 @@ Item {
 
       Item {
         id: controls
-        visible: root.status !== "empty"
+        visible: root.status !== "empty" && opacity > 0
+        opacity: body.opacity
         x: card.borderLeft + root.pad
         y: body.y + body.height + Style.space(14)
         width: body.width
-        height: visible ? Style.space(26) : 0
-
-        component Chip: Rectangle {
-          id: chip
-          property string label: ""
-          property string hint: ""
-          property bool strong: false
-          signal clicked()
-          signal wheel(int dir)
-          height: Style.space(26)
-          width: Math.max(height, chipText.implicitWidth + Style.space(16))
-          radius: Math.min(Style.cornerRadius, height / 2)
-          color: mouse.containsMouse ? Util.alpha(root.ink, 0.12) : (strong ? Util.alpha(Commons.Color.accent, 0.18) : "transparent")
-          border.width: strong ? 0 : 1
-          border.color: Util.alpha(root.ink, 0.16)
-          Text {
-            id: chipText
-            anchors.centerIn: parent
-            textFormat: Text.PlainText
-            text: chip.label
-            color: chip.strong ? Commons.Color.accent : root.ink
-            font.family: Style.font.family
-            font.pixelSize: Style.font.body
-            font.bold: chip.strong
-          }
-          MouseArea {
-            id: mouse
-            anchors.fill: parent
-            hoverEnabled: true
-            cursorShape: Qt.PointingHandCursor
-            onClicked: chip.clicked()
-            onWheel: function(e) { chip.wheel(e.angleDelta.y > 0 ? 1 : -1) }
-          }
-        }
+        height: root.status !== "empty" ? Style.space(26) : 0   // not tied to the fade, so the bar never jumps
 
         Row {
         spacing: Style.space(6)
@@ -423,7 +491,130 @@ Item {
           }
           Chip { label: root.paused ? "Resume" : "Pause"; onClicked: root.send(["pause"]) }
           Chip { label: "Stop"; onClicked: root.send(["stop"]) }
+          Chip { label: "Shrink"; onClicked: root.setView("orb") }
         }
+      }
+
+      // ---------- orb ----------
+      // A disc of the accent colour that swells with the voice, like the halo.
+      Rectangle {
+        anchors.centerIn: parent
+        width: root.orbSize * 0.56
+        height: width
+        radius: width / 2
+        color: Commons.Color.accent
+        opacity: root.orb && !card.morphing ? (root.paused ? 0.10 : 0.08 + 0.32 * glow.level) : 0
+        scale: 0.8 + 0.25 * glow.level
+        Behavior on opacity { NumberAnimation { duration: Style.duration(160) } }
+      }
+      // Pause or resume by clicking the orb; scroll on it for speed.
+      MouseArea {
+        id: orbMouse
+        anchors.fill: parent
+        enabled: root.orb
+        hoverEnabled: true
+        cursorShape: Qt.PointingHandCursor
+        onClicked: root.send(["pause"])
+        onWheel: function(e) { root.send(["speed", e.angleDelta.y > 0 ? "+" : "-"]) }
+      }
+      // The glyph shows only on hover or while paused: two bars to pause, a triangle to resume.
+      Item {
+        anchors.centerIn: parent
+        width: Style.space(16); height: width
+        opacity: root.orb && !card.morphing && (orbMouse.containsMouse || root.paused) ? 0.9 : 0
+        Behavior on opacity { NumberAnimation { duration: Style.duration(140) } }
+        Row {
+          anchors.centerIn: parent
+          spacing: Style.space(4)
+          visible: !root.paused
+          Rectangle { width: Style.space(4); height: Style.space(14); radius: 1; color: root.ink }
+          Rectangle { width: Style.space(4); height: Style.space(14); radius: 1; color: root.ink }
+        }
+        Shape {
+          anchors.fill: parent
+          visible: root.paused
+          preferredRendererType: Shape.CurveRenderer
+          ShapePath {
+            strokeWidth: 0
+            fillColor: root.ink
+            startX: width * 0.22; startY: 0
+            PathLine { x: width; y: height / 2 }
+            PathLine { x: width * 0.22; y: height }
+            PathLine { x: width * 0.22; y: 0 }
+          }
+        }
+      }
+    }
+
+    // The orb's controls: a slim capsule behind it that shows while the pointer is
+    // on the orb or the capsule, with a hole in the middle for the orb itself.
+    Rectangle {
+      id: capsule
+      readonly property bool hovered: orbMouse.containsMouse || capHover.hovered
+      property bool shown: false
+      onHoveredChanged: if (hovered) { hideCapsule.stop(); shown = true } else hideCapsule.restart()
+      Timer { id: hideCapsule; interval: 300; onTriggered: capsule.shown = false }
+      z: 0.5                          // above the glow, under the orb
+      visible: opacity > 0
+      opacity: shown && root.orb && root.opened && root.status !== "empty" && !card.morphing ? 1 : 0
+      Behavior on opacity { NumberAnimation { duration: Style.duration(150); easing.type: Easing.OutCubic } }
+      anchors.horizontalCenter: card.horizontalCenter
+      y: card.y + (card.height - height) / 2
+      height: Style.space(32)
+      width: capRow.width + Style.space(12)
+      radius: height / 2
+      color: Util.alpha(Commons.Color.background, 0.94)
+      border.width: 1
+      border.color: Util.alpha(root.ink, 0.12)
+      HoverHandler { id: capHover }
+      Row {
+        id: capRow
+        anchors.centerIn: parent
+        spacing: Style.space(5)
+        Chip {
+          small: true; strong: true
+          label: root.voice
+          onClicked: root.send(["voice", "next"])
+          onWheel: function(d) { root.send(["voice", d > 0 ? "prev" : "next"]) }
+        }
+        Chip { small: true; label: "−"; onClicked: root.send(["speed", "-"]) }
+        Text {
+          anchors.verticalCenter: parent.verticalCenter
+          textFormat: Text.PlainText
+          text: Commons.I18n.formatNumber(root.speed, 2) + "×"
+          color: root.ink
+          font.family: Style.font.family
+          font.pixelSize: Style.font.bodySmall
+        }
+        Chip { small: true; label: "+"; onClicked: root.send(["speed", "+"]) }
+        Item { width: root.orbSize + Style.space(10); height: 1 }     // where the orb sits
+        Chip { small: true; label: "Stop"; onClicked: root.send(["stop"]) }
+        Chip { small: true; label: "Expand"; onClicked: root.setView("bar") }
+      }
+    }
+
+    // "Nothing selected" has no room in the orb, so a one-line hint shows above it.
+    Rectangle {
+      readonly property bool on: root.orb && root.status === "empty"
+      anchors.horizontalCenter: card.horizontalCenter
+      y: card.y - height - Style.space(12)
+      width: hint.implicitWidth + Style.space(24)
+      height: hint.implicitHeight + Style.space(12)
+      radius: height / 2
+      visible: opacity > 0
+      opacity: on ? 1 : 0
+      Behavior on opacity { NumberAnimation { duration: Style.duration(140) } }
+      color: Util.alpha(Commons.Color.background, 0.97)
+      border.width: 1
+      border.color: Util.alpha(root.ink, 0.14)
+      Text {
+        id: hint
+        anchors.centerIn: parent
+        textFormat: Text.PlainText
+        text: "Select some text first"
+        color: root.ink
+        font.family: Style.font.family
+        font.pixelSize: Style.font.body
       }
     }
   }

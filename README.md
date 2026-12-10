@@ -11,6 +11,7 @@ While it reads, a small bar at the bottom of the screen shows the sentence and l
 - **Voice:** click to cycle through 10 voices (F1–F5, M1–M5), or scroll on it
 - **− / +:** reading speed, 0.7× to 2×
 - **Pause** and **Stop**, or press the shortcut again to stop
+- **Shrink:** turns the bar into a small glowing orb with no text. The light still travels around it once per sentence and swells with the voice. Hover over the orb for its controls (voice, speed, Stop, Expand), click it to pause or resume, and scroll on it to change speed. SpeakUp remembers which view you used last and opens in it next time.
 
 ## Install
 
@@ -25,7 +26,7 @@ The first press takes about a minute: uv builds SpeakUp's Python environment fro
 - **Nothing outside the plugin folder:** no installer, no background service, no edits to your config files.
 - **Shortcut:** the plugin adds it to Hyprland while it's running. If the key is already taken, it leaves your binding alone. To pick another key, add `shortcut = "SUPER + ALT + R"` to `~/.config/speakup/config.toml`, or `shortcut = ""` to turn it off. Then run `hyprctl reload`.
 
-Needs: `uv`, `wl-clipboard`, PipeWire (`pw-play`). All of them come with Omarchy.
+Needs: `uv`, `wl-clipboard`, PipeWire (`pw-play`), and `ffmpeg` for speeds above 1.4×. All of them come with Omarchy.
 
 ### Coming from SpeakUp 2
 
@@ -39,13 +40,16 @@ Until then, your old shortcut keeps working, and the plugin doesn't add a second
 
 ## Light when idle
 
-SpeakUp holds no memory when you're not using it. Your first press starts the reader, and it quits after 3 quiet minutes.
+SpeakUp holds almost no memory when you're not using it. Your first press starts the reader. After 1 quiet minute it lets go of the voice model (about 450 MB) and keeps about 75 MB, and after 3 quiet minutes it quits. While reading it uses about 500 MB and 4 CPU threads; set `threads` in the config file to change that.
 
 | | Time to first word |
 |---|---|
 | Very first press (environment and model download) | about a minute |
-| First press after a break (model loads) | about 5 s |
-| Presses within 3 minutes | about 1.5 s |
+| First press after a break (reader starts) | about 2.5 s |
+| Press 1 to 3 minutes after the last read (model reloads) | about 1.2 s |
+| Presses within a minute | about 0.5 s |
+
+Times were measured with `speakup "text"` on a 12-core laptop; reading the selection adds a moment.
 
 Long text starts playing as soon as the first sentence is ready. The rest is rendered while you listen.
 
@@ -64,9 +68,10 @@ speakup "any text"       # read this
 speakup pause | stop
 speakup voice M2         # or: next, prev
 speakup speed 1.3        # or: +, -
+speakup view orb         # or: bar, toggle
 ```
 
-Your voice and speed are remembered between reads. Settings are saved in `~/.config/speakup/config.toml`, including `lang` for any of Supertonic's 31 languages, `steps` for quality (5–12), and `glow = false` if you'd rather the edge stay still.
+Your voice and speed are remembered between reads. Settings are saved in `~/.config/speakup/config.toml`, including `lang` for any of Supertonic's 31 languages, `steps` for quality (5–12), `view` (`bar` or `orb`), `threads` for how many CPU threads the voice uses (1–16, default 4), and `glow = false` if you'd rather the edge stay still.
 
 ## Privacy
 

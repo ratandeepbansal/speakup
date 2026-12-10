@@ -6,9 +6,10 @@
   speakup stop | pause | state
   speakup voice [next|prev|F1..F5|M1..M5]
   speakup speed [+|-|0.7..2.0]
+  speakup view [orb|bar|toggle]   how the reader opens: the full bar or a small orb
   speakup shortcut apply | remove     (used by the overlay plugin)
 """
-import fcntl, json, os, select, shlex, shutil, signal, socket, subprocess, sys, time, tomllib
+import fcntl, json, os, re, select, shlex, shutil, signal, socket, subprocess, sys, time, tomllib
 from pathlib import Path
 
 # Everything runs from the plugin folder; the private-directory checks live beside the reader.
@@ -64,9 +65,39 @@ def saved_settings():
     try:
         with open(CONF, "rb") as f:
             c = tomllib.load(f)
-        return {k: c[k] for k in ("voice", "speed", "glow") if k in c}
+        return {k: c[k] for k in ("voice", "speed", "glow", "view") if k in c}
     except Exception:
         return {}
+
+
+VIEWS = ("bar", "orb")
+
+
+def set_view_offline(value, conf=CONF):
+    """Change `view` in config.toml while no reader is running (the reader owns the file
+    while it runs). Only the view line is touched; every other line is kept as it is."""
+    try:
+        with open(conf, encoding="utf-8") as f:
+            text = f.read()
+    except FileNotFoundError:
+        text = ""
+    current = None
+    try:
+        current = tomllib.loads(text).get("view")
+    except tomllib.TOMLDecodeError:
+        pass
+    if value == "toggle":
+        value = "bar" if current == "orb" else "orb"
+    if value not in VIEWS:
+        raise ValueError(f"view must be orb, bar or toggle, not {value!r}")
+    line = f'view = "{value}"   # bar or orb: how the reader opens'
+    text, n = re.subn(r'(?m)^view\s*=.*$', line, text)
+    if not n:
+        text = text + ("" if not text or text.endswith("\n") else "\n") + line + "\n"
+    os.makedirs(os.path.dirname(conf), exist_ok=True)
+    with open(conf, "w", encoding="utf-8") as f:
+        f.write(text)
+    return value
 
 
 def configured_shortcut():
@@ -257,6 +288,13 @@ def main(a):
         msg = {"cmd": a[0]}
     elif a[0] in ("voice", "speed"):
         msg = {"cmd": a[0], "value": a[1] if len(a) > 1 else ("next" if a[0] == "voice" else "+")}
+    elif a[0] == "view":
+        msg = {"cmd": "view", "value": a[1] if len(a) > 1 else "toggle"}
+        if msg["value"] not in VIEWS + ("toggle",):
+            print("speakup view [orb|bar|toggle]", file=sys.stderr); return 2
+        if not reader_up(sock):          # don't start the reader (and its model) for this
+            print(json.dumps({"ok": True, "view": set_view_offline(msg["value"])}))
+            return 0
     else:
         msg = {"cmd": "speak", "text": " ".join(a)}
 

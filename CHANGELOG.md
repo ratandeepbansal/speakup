@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.2.0
+
+- **Much lighter between reads.** After 1 quiet minute the reader lets go of the voice model and hands the memory back to the system: about 75 MB instead of about 500 MB. The next read loads it again in about a second (about 1.2 s to the first word). The reader still quits after 3 quiet minutes. Before reloading, the model files are hashed again unless every file's device, inode, size and modification time are unchanged since they were last verified.
+- **Fewer CPU threads.** The voice runs on 4 threads by default, as fast as before on a 12-core laptop with far less CPU load. Set `threads` (1–16) in `config.toml` to change it.
+- **Orb view.** Shrink the bar into a small glowing orb at the bottom of the screen, with no text. The light travels around it once per sentence and an accent disc inside swells with the voice. Hover for small controls (voice, speed, Stop, Expand); click the orb to pause or resume; scroll on it for speed. With nothing selected, the orb shakes and shows a short hint above it.
+- **Every word at high speeds.** Above 1.4× the voice model starts to swallow words. Faster speeds are now voiced at 1.4× and the audio is sped up afterwards with ffmpeg (part of Omarchy) without changing pitch, so nothing is skipped. If ffmpeg is missing, SpeakUp voices at full speed as before.
+- **Steady memory across reloads.** The reader keeps glibc to two memory pools, so releasing and reloading the model no longer leaves 20–40 MB more behind each time.
+- **The view is remembered.** `view = "bar"` or `"orb"` in `config.toml`, and every read opens the way the last one was left. `speakup view orb|bar|toggle` switches it from the command line, without starting the reader.
+
 ## 3.1.6
 
 - **Reading text with symbols:** characters the voice can't pronounce, such as icon-font glyphs copied from web pages and apps, the image placeholder `￼` (U+FFFC) and box-drawing lines like `│`, are now skipped instead of stopping the whole read with "SpeakUp stopped reading". Letters with accents and other scripts are kept.

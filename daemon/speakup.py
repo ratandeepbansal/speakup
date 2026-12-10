@@ -10,10 +10,10 @@ speakup.py.lock; it exits after IDLE_EXIT seconds with nothing to do.
 Listens on $XDG_RUNTIME_DIR/speakup.sock for one-line JSON commands:
   {"cmd":"speak","text":"..."}  {"cmd":"toggle","text":"..."}
   {"cmd":"stop"} {"cmd":"pause"} {"cmd":"voice","value":"next"|"F1"}
-  {"cmd":"speed","value":"+"|"-"|1.1} {"cmd":"state"}
+  {"cmd":"speed","value":"+"|"-"|1.1} {"cmd":"view","value":"orb"|"bar"|"toggle"} {"cmd":"state"}
 Publishes its state to the overlay through $XDG_RUNTIME_DIR/speakup-state.json (mode 0600).
 """
-import fcntl, hashlib, json, os, re, signal, socket, subprocess, sys, tempfile, threading, time, tomllib, wave
+import ctypes, fcntl, gc, hashlib, json, os, re, shutil, signal, socket, subprocess, sys, tempfile, threading, time, tomllib, wave
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # run with -I: find our own module
@@ -30,8 +30,11 @@ MAX_REQUEST = 256 * 1024              # bytes accepted on the socket per request
 AHEAD = 3                             # chunks of audio prepared ahead of playback
 CONF = Path.home() / ".config/speakup/config.toml"
 IDLE_EXIT = 180            # seconds with nothing to do before the process quits
+UNLOAD_AFTER = 60          # seconds idle before the voice model is released (~450 MB)
 VOICES = [f"{g}{i}" for g in "FM" for i in range(1, 6)]
-DEFAULTS = {"voice": "F1", "speed": 1.05, "steps": 8, "lang": "en", "glow": True}
+DEFAULTS = {"voice": "F1", "speed": 1.05, "steps": 8, "lang": "en", "glow": True,
+            "threads": 4, "view": "bar"}
+VIEWS = ("bar", "orb")
 
 
 REQUEST_DEADLINE = 5       # seconds a client gets to send one request
@@ -61,7 +64,40 @@ def save_conf(c):
         f'steps = {int(c["steps"])}      # quality 5 - 12\n'
         f'lang = "{c["lang"]}"\n'
         f'glow = {"true" if c.get("glow", True) else "false"}   # moving light around the reading bar\n'
+        f'view = "{c["view"] if c.get("view") in VIEWS else "bar"}"   # bar or orb: how the reader opens\n'
+        f'threads = {threads(c)}    # CPU threads for the voice, 1 - 16\n'
         + (f'shortcut = {json.dumps(str(c["shortcut"]))}   # "" turns the key off\n' if "shortcut" in c else ""))
+
+
+def threads(c):
+    try:
+        return min(16, max(1, int(c.get("threads", 4))))
+    except (TypeError, ValueError):
+        return 4
+
+
+MALLOC_ARENAS = 2          # glibc memory pools for the whole reader
+
+
+def limit_malloc_arenas(n=MALLOC_ARENAS):
+    """Keep glibc to a few memory pools. By default every thread that allocates may get
+    its own pool; the model is reloaded and read on fresh threads, so each release and
+    reload left 20-40 MB more behind (measured: idle 71 -> 108 MB, reading 498 -> 598 MB
+    over four cycles). With two pools both stay flat. Call before any threads start."""
+    try:
+        return bool(ctypes.CDLL("libc.so.6").mallopt(-8, int(n)))     # -8 is M_ARENA_MAX
+    except (OSError, AttributeError):
+        return False
+
+
+def release_memory():
+    """Hand freed memory back to the system. Without this glibc keeps the model's
+    ~400 MB of freed buffers in its own pools after the model is dropped."""
+    gc.collect()
+    try:
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except (OSError, AttributeError):
+        pass
 
 
 def sentences(text):
@@ -107,19 +143,31 @@ def load_manifest():
     return out
 
 
-def model_problems(model_dir, manifest):
-    """Files that are missing or don't match their recorded SHA-256."""
+def file_identity(st):
+    """What changes whenever a file's bytes can have changed. ctime is set by the kernel
+    on every write or rename and, unlike mtime, can't be set back from userspace."""
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+
+def model_problems(model_dir, manifest, ident=None):
+    """Files that are missing or don't match their recorded SHA-256. If `ident` is a
+    dict, it receives each good file's identity, taken from the same open file that was
+    hashed, and a file that changed while it was being read counts as bad."""
     bad = []
     for rel, digest in manifest.items():
         h = hashlib.sha256()
         try:
             with open(Path(model_dir) / rel, "rb") as f:
+                before = file_identity(os.fstat(f.fileno()))
                 for block in iter(lambda: f.read(1 << 20), b""):
                     h.update(block)
+                after = file_identity(os.fstat(f.fileno()))
         except OSError:
             bad.append(rel); continue
-        if h.hexdigest() != digest:
+        if h.hexdigest() != digest or before != after:
             bad.append(rel)
+        elif ident is not None:
+            ident[rel] = after
     return bad
 
 
@@ -131,15 +179,36 @@ def _download(model_dir):
     download_model(model_dir)
 
 
-def verified_model_dir(download=_download):
+def model_identity(model_dir, manifest):
+    """Device, inode, size, mtime and ctime of every model file: if none of these
+    changed since the files were hashed, the same bytes are still there to load again."""
+    out = {}
+    for rel in manifest:
+        try:
+            st = os.stat(Path(model_dir) / rel)
+        except OSError:
+            return None
+        out[rel] = file_identity(st)
+    return out
+
+
+def verified_model_dir(download=_download, ident=None):
+    """The first model folder whose files all match model.sha256 (downloading the pinned
+    revision if none does). `ident`, if a dict, receives the identity of each file hashed."""
     manifest = load_manifest()
     for d in MODEL_DIRS:
-        if not model_problems(d, manifest):
+        got = {}
+        if not model_problems(d, manifest, got):
+            if ident is not None:
+                ident.clear(); ident.update(got)
             return d
     own = MODEL_DIRS[-1]
     print("model cache doesn't match model.sha256; downloading the pinned revision", flush=True)
     download(own)
-    bad = model_problems(own, manifest)
+    got = {}
+    bad = model_problems(own, manifest, got)
+    if ident is not None:
+        ident.clear(); ident.update(got)
     if bad:
         raise RuntimeError(f"downloaded model doesn't match model.sha256: {', '.join(bad)}")
     return own
@@ -161,6 +230,39 @@ def envelope(wav, sample_rate, fps=ENV_FPS):
         return "0" * n
     levels = np.rint(np.sqrt(rms / peak) * 9).astype(int)
     return "".join(map(str, levels))
+
+
+# Above this speed the voice starts to swallow words: measured on plain prose with
+# Whisper, 4-5% of words differ at 1.0-1.4x (mostly spelling) but far more at 1.8x.
+# Faster settings are voiced at this speed and the audio is then sped up without
+# changing pitch (ffmpeg's atempo), so every word is still spoken.
+MODEL_SPEED_MAX = 1.4
+
+
+def split_speed(speed, stretch_ok=True):
+    """(speed asked of the model, tempo applied to its audio afterwards)."""
+    speed = float(speed)
+    if not stretch_ok or speed <= MODEL_SPEED_MAX:
+        return speed, 1.0
+    return MODEL_SPEED_MAX, speed / MODEL_SPEED_MAX
+
+
+def stretch(wav, sample_rate, tempo, ffmpeg=None):
+    """The same audio played `tempo` times faster at the same pitch, or None if ffmpeg
+    isn't available or fails (the caller then voices at full speed instead)."""
+    ffmpeg = ffmpeg or shutil.which("ffmpeg")
+    if not ffmpeg:
+        return None
+    try:
+        out = subprocess.run(
+            [ffmpeg, "-nostdin", "-loglevel", "error", "-f", "f32le", "-ar", str(sample_rate),
+             "-ac", "1", "-i", "pipe:0", "-filter:a", f"atempo={tempo:.4f}", "-f", "f32le", "pipe:1"],
+            input=np.ascontiguousarray(wav, dtype="<f4").tobytes(), capture_output=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if out.returncode != 0 or not out.stdout:
+        return None
+    return np.frombuffer(out.stdout, dtype="<f4").copy()
 
 
 # At higher speeds Supertonic's predicted length is too short for the sentence and the
@@ -217,11 +319,9 @@ def listen_socket():
 class Daemon:
     def __init__(self):
         self.conf = load_conf()
-        print("loading model…", flush=True)
-        from supertonic import TTS
-        self.tts = TTS(model_dir=str(verified_model_dir()), auto_download=False)
-        self.margin = self.tts.model.dp_ort = DurationMargin(self.tts.model.dp_ort)
+        self.tts = self.margin = None
         self.styles = {}
+        self.model_dir = self.model_id = None   # what was last hashed, and its file identity
         self.lock = threading.Lock()
         self.plock = threading.Lock()  # starting playback and stopping agree on the job
         self.cmdlock = threading.Lock()  # one command at a time
@@ -230,7 +330,47 @@ class Daemon:
         self.player = None
         self.paused = False
         self.state = {"status": "idle"}
+        with self.lock:
+            self._ensure_model()
+        # The view may have been switched (written to config.toml by the client) while
+        # the model was loading; take it, so the reader doesn't undo it.
+        view = load_conf().get("view")
+        if view in VIEWS:
+            self.conf["view"] = view
         print("ready", flush=True)
+
+    # ---------- model ----------
+    def _ensure_model(self):
+        """Load the voice model if it was released. Call with self.lock held. The files
+        are fully hashed on first load; a reload trusts them only while every file's
+        device, inode, size and mtime are unchanged, and hashes again otherwise."""
+        if self.tts is not None:
+            return
+        manifest = load_manifest()
+        if self.model_dir is None or model_identity(self.model_dir, manifest) != self.model_id:
+            ident = {}
+            self.model_dir = verified_model_dir(ident=ident)
+            self.model_id = ident
+        print("loading model…", flush=True)
+        from supertonic import TTS
+        self.tts = TTS(model_dir=str(self.model_dir), auto_download=False,
+                       intra_op_num_threads=threads(self.conf))
+        self.margin = self.tts.model.dp_ort = DurationMargin(self.tts.model.dp_ort)
+
+    def ensure_model(self):
+        with self.lock:
+            self._ensure_model()
+
+    def unload(self):
+        """Release the voice model while idle; the next read loads it again (~1 s)."""
+        with self.lock:
+            if self.tts is None or self.busy():
+                return False
+            self.tts = self.margin = None
+            self.styles = {}
+            release_memory()
+        print("model released", flush=True)
+        return True
 
     def style(self):
         v = self.conf["voice"] if self.conf["voice"] in VOICES else "F1"
@@ -242,7 +382,9 @@ class Daemon:
     def push(self, **kw):
         self.state = {**self.state, **kw, "voice": self.conf["voice"],
                       "speed": round(float(self.conf["speed"]), 2), "paused": self.paused,
-                      "glow": bool(self.conf.get("glow", True)), "at": time.time()}
+                      "glow": bool(self.conf.get("glow", True)),
+                      "view": self.conf.get("view") if self.conf.get("view") in VIEWS else "bar",
+                      "at": time.time()}
         try:
             write_state(self.state)
         except OSError as e:
@@ -251,31 +393,72 @@ class Daemon:
     # ---------- playback ----------
     def synth(self, text, fast=False):
         steps = min(5, int(self.conf["steps"])) if fast else int(self.conf["steps"])
-        with self.lock:
-            if getattr(self, "margin", None):
-                self.margin.speed = float(self.conf["speed"])
-            wav, dur = self.tts.synthesize(text, voice_style=self.style(), lang=self.conf["lang"],
-                                           speed=float(self.conf["speed"]),
-                                           total_steps=steps)
-        pad = np.zeros(int(0.25 * self.tts.sample_rate), dtype=np.float32)  # pw-play can clip the last instant
-        voiced = np.concatenate([wav.reshape(-1), pad])
-        env = envelope(voiced, self.tts.sample_rate)
+        speed = float(self.conf["speed"])
+        model_speed, tempo = split_speed(speed, stretch_ok=getattr(self, "stretch_ok", True))
+
+        def voice(at):
+            with self.lock:
+                self._ensure_model()
+                if getattr(self, "margin", None):
+                    self.margin.speed = at
+                wav, _ = self.tts.synthesize(text, voice_style=self.style(), lang=self.conf["lang"],
+                                             speed=at, total_steps=steps)
+                return wav.reshape(-1).astype(np.float32), self.tts.sample_rate
+
+        wav, sr = voice(model_speed)
+        if tempo > 1.0:
+            fast_wav = stretch(wav, sr, tempo)
+            if fast_wav is None:                 # voice this one at full speed, as before
+                if not shutil.which("ffmpeg"):
+                    print("ffmpeg not found; voicing at full speed", flush=True)
+                    self.stretch_ok = False      # don't look for it on every sentence
+                else:
+                    print("ffmpeg failed; voicing this sentence at full speed", flush=True)
+                wav, sr = voice(speed)
+            else:
+                wav = fast_wav
+        pad = np.zeros(int(0.25 * sr), dtype=np.float32)  # pw-play can clip the last instant
+        voiced = np.concatenate([wav, pad])
+        env = envelope(voiced, sr)
         pcm = (np.clip(voiced, -1, 1) * 32767).astype("<i2")
         f = tempfile.NamedTemporaryFile(prefix="speakup-", suffix=".wav", dir=RUN, delete=False)
         try:
             with wave.open(f, "wb") as w:
-                w.setnchannels(1); w.setsampwidth(2); w.setframerate(self.tts.sample_rate)
+                w.setnchannels(1); w.setsampwidth(2); w.setframerate(sr)
                 w.writeframes(pcm.tobytes())
         except BaseException:
             f.close()
             os.unlink(f.name)               # never leave a half-written file behind
             raise
-        return f.name, len(pcm) / self.tts.sample_rate, env
+        return f.name, len(pcm) / sr, env
+
+    def notify(self, title, body):
+        try:
+            subprocess.run(["notify-send", "-a", "SpeakUp", title, body], check=False, timeout=5)
+        except (OSError, subprocess.SubprocessError):
+            pass
 
     def run(self, text, gen):
-        validate = self.tts.model.text_processor.validate_text
+        if self.tts is None:          # released while idle: show the bar while it loads
+            first = sentences(text)[:1]
+            self.push(status="loading", text=first[0] if first else "", index=0, count=0,
+                      duration=0, env="", started=0)
+        try:
+            with self.lock:           # never between an unload and its reload
+                self._ensure_model()
+                validate = self.tts.model.text_processor.validate_text
+        except Exception as e:
+            print("model load failed:", e, flush=True)
+            if gen == self.gen:
+                self.push(status="idle", text="")
+                self.notify("SpeakUp couldn't load its voice", str(e))
+            return
+        if gen != self.gen:
+            return
         parts = [s for s in (speakable(p, validate) for p in sentences(text)) if s]
         if not parts:
+            if gen == self.gen and self.state.get("status") == "loading":
+                self.push(status="idle", text="")   # nothing speakable: don't stay on loading
             return
         if len(parts[0]) > 90:
             m = re.search(r"[,;:]\s", parts[0][30:])
@@ -339,11 +522,7 @@ class Daemon:
             self.player = None
             self.push(status="idle", text="")
             if failed:
-                try:
-                    subprocess.run(["notify-send", "-a", "SpeakUp", "SpeakUp stopped reading",
-                                    f"Couldn't render speech: {failed[0]}"], check=False, timeout=5)
-                except (OSError, subprocess.SubprocessError):
-                    pass
+                self.notify("SpeakUp stopped reading", f"Couldn't render speech: {failed[0]}")
 
     def stop(self):
         with self.plock:
@@ -404,6 +583,12 @@ class Daemon:
             s = float(self.conf["speed"])
             s = s + 0.1 if v == "+" else s - 0.1 if v == "-" else float(v)
             self.conf["speed"] = round(min(2.0, max(0.7, s)), 2); save_conf(self.conf); self.push()
+        elif cmd == "view":
+            v = str(m.get("value", "toggle"))
+            if v == "toggle":
+                v = "bar" if self.conf.get("view") == "orb" else "orb"
+            if v in VIEWS:
+                self.conf["view"] = v; save_conf(self.conf); self.push()
         return self.state
 
     def serve(self):
@@ -423,6 +608,8 @@ class Daemon:
                 elif time.time() - last >= IDLE_EXIT:
                     print("idle, exiting", flush=True)
                     return
+                elif time.time() - last >= UNLOAD_AFTER:
+                    self.unload()
                 continue
             last = time.time()
             if not self.slots.acquire(blocking=False):   # too many open requests
@@ -460,6 +647,7 @@ class Daemon:
 
 
 if __name__ == "__main__":
+    limit_malloc_arenas()
     _lock = acquire_single_instance(RUN)
     if _lock is None:
         sys.exit(0)                     # a reader is already running
