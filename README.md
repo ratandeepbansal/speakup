@@ -11,6 +11,13 @@ While it reads, a small bar at the bottom of the screen shows the sentence and l
 - **Voice:** click to cycle through 10 voices (F1–F5, M1–M5), or scroll on it
 - **− / +:** reading speed, 0.7× to 2×
 - **Pause** and **Stop**, or press the shortcut again to stop
+<p align="center">
+  <img src="preview.png" alt="The full bar: the sentence with its spoken words lit, voice and speed controls, Pause, Stop and Shrink" height="160">
+  &nbsp;
+  <img src="preview-orb.png" alt="The same reader shrunk to a small orb: a dark circle with an accent disc inside and the light travelling around its edge" height="160">
+</p>
+<p align="center"><sub>The full bar, and the same read shrunk to the orb</sub></p>
+
 - **Shrink:** turns the bar into a small glowing orb with no text. The light still travels around it once per sentence and swells with the voice. Hover over the orb for its controls (voice, speed, Stop, Expand), click it to pause or resume, and scroll on it to change speed. SpeakUp remembers which view you used last and opens in it next time.
 
 ## Install
