@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.3.0
+
+Lighter while the machine is busy, for example during a large build. Measured on a 16 GB laptop with an Android build running, reading the same text as 3.2.0.
+
+- **About 70 MB of private memory while reading, down from about 480 MB.** The voice model's weights are now used straight from the disk cache (memory-mapped) instead of being copied into the reader. Process monitors still show about 480 MB in total, but the system can drop the model's part at once without swapping. On the first read after updating, SpeakUp makes a converted copy in `~/.cache/speakup/mapped` (about 400 MB of disk). It's checked against pinned hashes in `daemon/mapped.sha256`; if it can't be made or doesn't match, the original files are used as before.
+- **Half the CPU time.** The voice's threads sleep while they wait instead of spinning.
+- **Out of the compositor's way.** The shortcut used to start the reader inside Hyprland's own control group, which Omarchy never swaps and gives five times the CPU share of apps. It now starts in `app.slice`, like any other app. Without a usable `systemd-run` it starts as before.
+- **Lets go sooner when memory is short.** With less than a fifth of RAM available, the model is released within about 10 seconds of the last read instead of after a minute.
+
 ## 3.2.0
 
 - **Much lighter between reads.** After 1 quiet minute the reader lets go of the voice model and hands the memory back to the system: about 75 MB instead of about 500 MB. The next read loads it again in about a second (about 1.2 s to the first word). The reader still quits after 3 quiet minutes. Before reloading, the model files are hashed again unless every file's device, inode, size and modification time are unchanged since they were last verified.

@@ -212,13 +212,30 @@ def stop_worker(proc):
             continue
 
 
+def app_scope():
+    """The command prefix that starts the reader as an ordinary app. Hyprland's shortcuts run
+    inside the compositor's own cgroup, which Omarchy never swaps and favours for CPU time, so
+    without this the reader would compete with the desktop itself. Empty if systemd can't do it."""
+    systemd_run = shutil.which("systemd-run")
+    if not systemd_run:
+        return []
+    prefix = [systemd_run, "--user", "--scope", "--quiet", "--collect", "--slice=app.slice",
+              "--description=SpeakUp reader"]
+    try:
+        ok = subprocess.run(prefix + ["true"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL, timeout=5).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        ok = False
+    return prefix if ok else []
+
+
 def start_reader(sock):
     """Start the reader detached through uv's frozen, hash-locked environment and wait for it."""
     uv = shutil.which("uv")
     if not uv:
         raise RuntimeError("SpeakUp needs uv (pacman -S uv)")
     proc = subprocess.Popen(
-        [uv, "run", "--frozen", "--script", str(PLUGIN_DIR / "daemon" / "speakup.py")],
+        [*app_scope(), uv, "run", "--frozen", "--script", str(PLUGIN_DIR / "daemon" / "speakup.py")],
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         start_new_session=True)
     # The first run builds the environment and downloads the model, which can take

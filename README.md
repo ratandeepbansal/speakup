@@ -47,7 +47,13 @@ Until then, your old shortcut keeps working, and the plugin doesn't add a second
 
 ## Light when idle
 
-SpeakUp holds almost no memory when you're not using it. Your first press starts the reader. After 1 quiet minute it lets go of the voice model (about 450 MB) and keeps about 75 MB, and after 3 quiet minutes it quits. While reading it uses about 500 MB and 4 CPU threads; set `threads` in the config file to change that.
+SpeakUp holds almost no memory when you're not using it. Your first press starts the reader. After 1 quiet minute it lets go of the voice model and keeps under 100 MB, and after 3 quiet minutes it quits. When less than a fifth of your RAM is available, it lets go within about 10 seconds instead.
+
+It's also built to stay out of the way of a heavy build:
+
+- **Little memory of its own:** while reading, about 70 MB is private to the reader. The voice model (about 400 MB) is used straight from the disk cache, so process monitors count it, but the system can drop it at any moment without swapping.
+- **Less CPU:** 4 threads that sleep between steps instead of spinning. Set `threads` in the config file to change the number.
+- **An ordinary app to the system:** the reader runs in `app.slice` like your other apps, not inside the compositor's protected group.
 
 | | Time to first word |
 |---|---|
@@ -86,7 +92,7 @@ Your voice and speed are remembered between reads. Settings are saved in `~/.con
 - **Private hand-off:** text passes from the reader to the bar through a file only you can read (`$XDG_RUNTIME_DIR/speakup-state.json`, mode 0600). It never appears in command-line arguments other programs can list. SpeakUp refuses to run if that folder isn't private to you, and never falls back to `/tmp`.
 - **Limits:** one request holds up to 50,000 characters. The reader prepares at most three sentences of audio ahead and stops working while paused, so a long article never fills memory.
 - **Pinned dependencies:** the reader always runs as `uv run --frozen --script`, which installs only the exact versions in `daemon/speakup.py.lock` and checks every download against its recorded hash.
-- **Verified model:** before loading, every model file is checked against `daemon/model.sha256` (one pinned Hugging Face revision). A cache that doesn't match is never loaded.
+- **Verified model:** before loading, every model file is checked against `daemon/model.sha256` (one pinned Hugging Face revision). A cache that doesn't match is never loaded. The memory-mapped copy SpeakUp makes from those files is checked the same way, against `daemon/mapped.sha256`; if it doesn't come out identical, the original files are used.
 
 ## Uninstall
 
@@ -94,9 +100,10 @@ Your voice and speed are remembered between reads. Settings are saved in `~/.con
 omarchy plugin remove io.github.ratandeepbansal.speakup
 ```
 
-This removes the shortcut and the code. Three things stay, in case you reinstall:
+This removes the shortcut and the code. Four things stay, in case you reinstall:
 
 - the voice model, `~/.cache/supertonic3` (about 400 MB)
+- SpeakUp's memory-mapped copy of it, `~/.cache/speakup` (about 400 MB)
 - uv's cached environment: `uv cache clean` removes it, along with uv's other caches
 - your settings, `~/.config/speakup`
 

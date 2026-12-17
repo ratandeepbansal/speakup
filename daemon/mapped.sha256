@@ -1,0 +1,12 @@
+# SHA-256 of the memory-mapped copy of the voice that SpeakUp makes from the files in
+# model.sha256: the same weights, rewritten by onnxruntime 1.32.0 (the version locked in
+# speakup.py.lock) with each graph's weights in a .data file beside it. Regenerate it if
+# either the model or onnxruntime changes.
+1ee34c50db902b55b065c40a68c3809a7bf9f70295820d7c4527c8bb57769360  onnx/duration_predictor.onnx
+c22f91c83394a155ce0606700199019cf8df7fd0c186d4d61673317e5adf027e  onnx/duration_predictor.onnx.data
+e9fc16a7d82073a3ef3c969540c2882b7ea57324dbc28eade73899c8bb7904b4  onnx/text_encoder.onnx
+6e2fd0d6d7fa8fc6b1f39cac91534d03751a51db0ec2977091797376a023d3ce  onnx/text_encoder.onnx.data
+bb1be4f5d47b1fd1f46d7eaf104c2926e99716019a68a806fea2c99f6e6ac10f  onnx/vector_estimator.onnx
+fbb4bcb34958c2ac796ad06afcbcf6aa60fae7fbed3afd2921197a52a7ab8563  onnx/vector_estimator.onnx.data
+e6a72f0e43fdde72f8ac593f648f0e7f535eee115553564fd7a03182af5ce5a1  onnx/vocoder.onnx
+c5b5e0aebc1ea0c2ef2c456a1759cca37f868fef069d5151a2924476517dced2  onnx/vocoder.onnx.data

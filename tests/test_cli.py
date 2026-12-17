@@ -78,6 +78,7 @@ def test_start_reader_waits_while_the_build_is_still_running(monkeypatch, tmp_pa
     t0 = time.monotonic()
     monkeypatch.setattr(cli, "START_TIMEOUT", 0.3)
     monkeypatch.setattr(cli.shutil, "which", lambda n: "/usr/bin/uv")
+    monkeypatch.setattr(cli, "app_scope", lambda: [])
     monkeypatch.setattr(cli.subprocess, "Popen", lambda *a, **k: Slow())
     monkeypatch.setattr(cli, "reader_up", lambda s: time.monotonic() - t0 > 1.0)
     cli.start_reader(sock)                          # must not raise at 0.3 s
@@ -143,6 +144,7 @@ def test_giving_up_kills_the_started_worker(monkeypatch, tmp_path):
     killed = []
     monkeypatch.setattr(cli, "BUILD_LIMIT", 0.3)
     monkeypatch.setattr(cli.shutil, "which", lambda n: "/usr/bin/uv")
+    monkeypatch.setattr(cli, "app_scope", lambda: [])
     monkeypatch.setattr(cli.subprocess, "Popen", lambda *a, **k: Stuck())
     monkeypatch.setattr(cli, "reader_up", lambda s: False)
     monkeypatch.setattr(cli.os, "killpg", lambda pg, sig: killed.append((pg, sig)))
