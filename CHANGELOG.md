@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.4.0
+
+A quicker first word, and a lighter voice model. Times are from the key press to the first word on a 12-core laptop, against 3.3.0.
+
+- **Faster start after a break: about 2.3 s instead of about 3.6 s.** Checking the voice model's 400 MB against its hashes took over a second on every start. The reader now records each verified file's device, inode, size, modification and change time in `~/.cache/speakup/verified.json`, and hashes again only when a pinned hash or any of those has changed. This is the check a reload already made within one run, kept between runs. The first start after updating still hashes once.
+- **An int8 voice model.** The part of the model that runs on every step (the vector estimator) is converted once to 8-bit weights: 65 MB instead of 256 MB, about 180 MB less in process monitors while reading, and about 15% less time per sentence. It's made on your machine from the verified original (about 5 seconds, once), kept in `~/.cache/speakup/int8` and checked against pinned hashes in `daemon/int8.sha256`; if it can't be made or doesn't match, full precision is used as before. The part that produces the sound (the vocoder) is not converted, because it doesn't survive it. `int8 = false` in `config.toml` turns it off. This adds the `onnx` package to the locked environment, so the first read after updating rebuilds it.
+- **Long opening sentences start sooner.** A first sentence over 60 characters is cut at a comma, semicolon or colon within its first 15 to 60 characters, so its opening words play while the rest is voiced: about 0.3 s sooner. Before, only sentences over 90 characters were cut, and later. Sentences are never cut between words.
+- **3 CPU threads by default instead of 4.** With the int8 model that's the same speed for about a fifth less CPU. Your `config.toml` already has a `threads` line, so an existing setup keeps its 4 until you change it.
+
 ## 3.3.0
 
 Lighter while the machine is busy, for example during a large build. Measured on a 16 GB laptop with an Android build running, reading the same text as 3.2.0.

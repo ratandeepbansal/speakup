@@ -1,0 +1,6 @@
+# SHA-256 of the int8 vector estimator SpeakUp makes from onnx/vector_estimator.onnx in
+# model.sha256: dynamic uint8 weights (daemon/quantize.py, onnxruntime 1.32.0 and onnx 1.24.0
+# as locked in speakup.py.lock), weights in a .data file beside it. Regenerate it if the
+# model, those versions or the recipe in quantize.py change.
+531eaeb38d057b926cf78073a3775f4dd7466511f81f753a03c3d366648280b0  onnx/vector_estimator.onnx
+bb9d99a8b21a33b06165304afc10e587edb5d9f5ffffe1a4d30796115fbd0c45  onnx/vector_estimator.onnx.data

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # /// script
 # requires-python = "==3.12.*"
-# dependencies = ["supertonic==1.3.1"]
+# dependencies = ["supertonic==1.3.1", "onnx==1.24.0"]
 # ///
 """SpeakUp reader (Supertonic TTS). The speakup client starts it on demand with
 `uv run --frozen --script`, which installs only the hash-locked set in
@@ -21,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))   # run with -I: find o
 import numpy as np
 
 import private_run
+import quantize
 
 RUN = private_run.runtime_dir()      # verified private; refuses to fall back to /tmp
 SOCK = RUN / private_run.SOCK_NAME
@@ -36,7 +37,7 @@ LOW_MEMORY = 0.20          # "short" means less than this share of RAM is availa
 TICK = 5                   # seconds between idle checks
 VOICES = [f"{g}{i}" for g in "FM" for i in range(1, 6)]
 DEFAULTS = {"voice": "F1", "speed": 1.05, "steps": 8, "lang": "en", "glow": True,
-            "threads": 4, "view": "bar"}
+            "threads": 3, "view": "bar", "int8": True}
 VIEWS = ("bar", "orb")
 
 
@@ -69,14 +70,15 @@ def save_conf(c):
         f'glow = {"true" if c.get("glow", True) else "false"}   # moving light around the reading bar\n'
         f'view = "{c["view"] if c.get("view") in VIEWS else "bar"}"   # bar or orb: how the reader opens\n'
         f'threads = {threads(c)}    # CPU threads for the voice, 1 - 16\n'
+        f'int8 = {"false" if c.get("int8", True) is False else "true"}   # lighter, faster voice; false uses full precision\n'
         + (f'shortcut = {json.dumps(str(c["shortcut"]))}   # "" turns the key off\n' if "shortcut" in c else ""))
 
 
 def threads(c):
     try:
-        return min(16, max(1, int(c.get("threads", 4))))
+        return min(16, max(1, int(c.get("threads", DEFAULTS["threads"]))))
     except (TypeError, ValueError):
-        return 4
+        return DEFAULTS["threads"]
 
 
 MALLOC_ARENAS = 2          # glibc memory pools for the whole reader
@@ -128,6 +130,22 @@ def sentences(text):
         if re.search(r"\w", p):
             out.append(p)
     return out
+
+
+# The first chunk is all that stands between the key press and the first word, so a
+# long opening sentence is cut at a comma or similar within its first words: a natural
+# pause. It is never cut between words; that was tried and the join is audible.
+FIRST_MIN, FIRST_MAX = 15, 60      # characters the first chunk may have when it is cut
+
+
+def first_cut(parts):
+    """`parts` with its first sentence cut at an early pause, if it is long and has one."""
+    s = parts[0]
+    m = re.search(r"[,;:]\s", s[FIRST_MIN:FIRST_MAX]) if len(s) > FIRST_MAX else None
+    if not m:
+        return parts
+    k = FIRST_MIN + m.end()
+    return [s[:k].strip(), s[k:].strip(), *parts[1:]]
 
 
 def speakable(text, validate):
@@ -212,13 +230,76 @@ def model_identity(model_dir, manifest):
     return out
 
 
+# Hashing the model takes over a second, a third of a cold start. Each folder that
+# matched its pins is recorded here with the identity of every file, and a later start
+# hashes again only if a pin or any file's device, inode, size, mtime or ctime differs.
+# This is the check a reload already makes within one run, kept between runs. The record
+# sits beside the model and is exactly as writable as the model and this code are.
+VERIFIED = Path.home() / ".cache" / "speakup" / "verified.json"
+
+
+def pins_digest(manifest):
+    return hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest()
+
+
+def remembered(folder, manifest):
+    """The file identities recorded when `folder` last matched `manifest`, if every file
+    still has exactly that identity; otherwise None, and the files are hashed."""
+    try:
+        rec = json.loads(VERIFIED.read_text())[str(folder)]
+        if rec["pins"] != pins_digest(manifest):
+            return None
+        ident = {rel: tuple(v) for rel, v in rec["ident"].items()}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    return ident if ident == model_identity(folder, manifest) else None
+
+
+def remember(folder, manifest, ident):
+    """Record that `folder` matched `manifest` with these file identities. Best effort:
+    without the record the next start just hashes again."""
+    try:
+        try:
+            records = json.loads(VERIFIED.read_text())
+            if not isinstance(records, dict):
+                records = {}
+        except (OSError, ValueError):
+            records = {}
+        records[str(folder)] = {"pins": pins_digest(manifest), "ident": ident}
+        VERIFIED.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(prefix=".verified.", dir=VERIFIED.parent)   # 0600
+        try:
+            with os.fdopen(fd, "w") as f:
+                json.dump(records, f)
+            os.replace(tmp, VERIFIED)
+        except BaseException:
+            Path(tmp).unlink(missing_ok=True)
+            raise
+    except (OSError, TypeError, ValueError) as e:
+        print("couldn't record the verified model:", e, flush=True)
+
+
+def matches(folder, manifest, ident):
+    """True if every file in `folder` matches `manifest`: by its recorded identity if
+    nothing changed since it was last hashed, by hashing otherwise. `ident` (a dict)
+    receives each file's identity."""
+    got = remembered(folder, manifest)
+    if got is None:
+        got = {}
+        if model_problems(folder, manifest, got):
+            return False
+        remember(folder, manifest, got)
+    ident.clear(); ident.update(got)
+    return True
+
+
 def verified_model_dir(download=_download, ident=None):
     """The first model folder whose files all match model.sha256 (downloading the pinned
-    revision if none does). `ident`, if a dict, receives the identity of each file hashed."""
+    revision if none does). `ident`, if a dict, receives the identity of each file."""
     manifest = load_manifest()
     for d in MODEL_DIRS:
         got = {}
-        if not model_problems(d, manifest, got):
+        if matches(d, manifest, got):
             if ident is not None:
                 ident.clear(); ident.update(got)
             return d
@@ -231,6 +312,7 @@ def verified_model_dir(download=_download, ident=None):
         ident.clear(); ident.update(got)
     if bad:
         raise RuntimeError(f"downloaded model doesn't match model.sha256: {', '.join(bad)}")
+    remember(own, manifest, got)
     return own
 
 
@@ -255,14 +337,7 @@ def voice_model(ident, convert=convert_model):
     manifest = {rel: h for rel, h in original.items() if not rel.endswith(".onnx")}
     manifest.update(load_manifest(MAPPED_MANIFEST))
 
-    def ready(folder):
-        got = {}
-        if model_problems(folder, manifest, got):
-            return False
-        ident.clear(); ident.update(got)
-        return True
-
-    if MAPPED_DIR.is_dir() and ready(MAPPED_DIR):
+    if MAPPED_DIR.is_dir() and matches(MAPPED_DIR, manifest, ident):
         return MAPPED_DIR, manifest, True
     src = verified_model_dir(ident=ident)
     # A machine whose conversion came out different once isn't asked again for these hashes.
@@ -293,12 +368,72 @@ def voice_model(ident, convert=convert_model):
         shutil.rmtree(MAPPED_DIR, ignore_errors=True)
         partial.rename(MAPPED_DIR)
         ident.clear(); ident.update(got)                    # same files, so same identity
+        remember(MAPPED_DIR, manifest, got)
         return MAPPED_DIR, manifest, True
     except Exception as e:                                  # the original always works
         print("couldn't prepare the memory-mapped voice:", e, flush=True)
     finally:
         shutil.rmtree(partial, ignore_errors=True)
     return verified_model_dir(ident=ident), original, False
+
+
+# The vector estimator runs `steps` times per sentence and holds most of the weights. Its
+# int8 copy, made here from the verified original, is about a quarter of the size and
+# faster, with no audible change. (The vocoder is never converted: in int8 it only hisses.)
+INT8_MANIFEST = Path(__file__).resolve().with_name("int8.sha256")
+INT8_DIR = Path.home() / ".cache" / "speakup" / "int8"
+INT8_ROOM = 256 << 20          # free disk space needed before making the ~65 MB copy
+QUANTIZE_LIMIT = 600           # seconds the conversion may take
+
+
+def build_int8(src, dst):
+    """Convert the verified model's vector estimator into `dst`, in a child process so
+    the conversion's memory goes back to the system when it ends."""
+    subprocess.run([sys.executable, "-I", str(Path(__file__).resolve().with_name("quantize.py")),
+                    str(Path(src) / "onnx" / quantize.NAME), str(dst)],
+                   stdin=subprocess.DEVNULL, capture_output=True, timeout=QUANTIZE_LIMIT, check=True)
+
+
+def int8_estimator(ident, source, build=None):
+    """(path, manifest) of the int8 vector estimator, checked against int8.sha256 and
+    made on first use from `source()`, the verified original model folder. None if it
+    can't be made or doesn't come out exactly as pinned; full precision is used then.
+    `ident` receives the identity of each file hashed."""
+    build = build or build_int8
+    manifest = load_manifest(INT8_MANIFEST)
+    path = INT8_DIR / "onnx" / quantize.NAME
+    if INT8_DIR.is_dir() and matches(INT8_DIR, manifest, ident):
+        return path, manifest
+    # A machine whose conversion came out different once isn't asked again for these hashes.
+    refused = INT8_DIR.with_name("int8.refused")
+    pins = hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest()
+    partial = INT8_DIR.with_name("int8.partial")
+    try:
+        if refused.exists() and refused.read_text() == pins:
+            return None
+        INT8_DIR.parent.mkdir(parents=True, exist_ok=True)
+        shutil.rmtree(partial, ignore_errors=True)          # left by a crash
+        if shutil.disk_usage(INT8_DIR.parent).free < INT8_ROOM:
+            print("not enough disk space for the int8 voice", flush=True)
+            return None
+        print("preparing the int8 voice…", flush=True)
+        partial.mkdir()
+        build(source(), partial)
+        got = {}
+        if bad := model_problems(partial, manifest, got):
+            print("int8 voice doesn't match int8.sha256; using full precision:", *bad, flush=True)
+            refused.write_text(pins)
+            return None
+        shutil.rmtree(INT8_DIR, ignore_errors=True)
+        partial.rename(INT8_DIR)
+        ident.clear(); ident.update(got)                    # same files, so same identity
+        remember(INT8_DIR, manifest, got)
+        return path, manifest
+    except Exception as e:                                  # full precision always works
+        print("couldn't prepare the int8 voice:", e, flush=True)
+        return None
+    finally:
+        shutil.rmtree(partial, ignore_errors=True)
 
 
 def session_options(ort, n, mapped):
@@ -315,15 +450,22 @@ def session_options(ort, n, mapped):
     return opts
 
 
-def load_voice(model_dir, n, mapped):
-    """Supertonic's TTS, with its ONNX sessions opened using our session_options()."""
+def load_voice(model_dir, n, mapped, vector_estimator=None):
+    """Supertonic's TTS, with its ONNX sessions opened using our session_options().
+    `vector_estimator`, if given, is the (memory-mapped) int8 file to use for it."""
     import onnxruntime as ort
     from supertonic import TTS, loader
 
+    def open_one(folder, name):
+        if name == "vector_estimator" and vector_estimator:
+            path, from_disk = vector_estimator, True        # the int8 copy is memory-mapped too
+        else:
+            path, from_disk = Path(folder) / "onnx" / f"{name}.onnx", mapped
+        return ort.InferenceSession(str(path), sess_options=session_options(ort, n, from_disk),
+                                    providers=["CPUExecutionProvider"])
+
     def open_sessions(folder, *_):
-        opts = session_options(ort, n, mapped)
-        return tuple(ort.InferenceSession(str(Path(folder) / "onnx" / f"{name}.onnx"), sess_options=opts,
-                                          providers=["CPUExecutionProvider"])
+        return tuple(open_one(folder, name)
                      for name in ("duration_predictor", "text_encoder", "vector_estimator", "vocoder"))
 
     loader.load_onnx_modules = open_sessions    # supertonic is pinned, so this stays put
@@ -439,6 +581,7 @@ class Daemon:
         self.styles = {}
         self.model_dir = self.model_id = None   # what was last hashed, and its file identity
         self.manifest, self.mapped = None, False
+        self.int8 = None           # (path, manifest, identity) of the int8 vector estimator in use
         self.lock = threading.Lock()
         self.plock = threading.Lock()  # starting playback and stopping agree on the job
         self.cmdlock = threading.Lock()  # one command at a time
@@ -463,13 +606,34 @@ class Daemon:
         device, inode, size and mtime are unchanged, and hashes again otherwise."""
         if self.tts is not None:
             return
-        if self.model_dir is None or model_identity(self.model_dir, self.manifest) != self.model_id:
+        if (self.model_dir is None or model_identity(self.model_dir, self.manifest) != self.model_id
+                or not self._int8_unchanged()):
             ident = {}
             self.model_dir, self.manifest, self.mapped = voice_model(ident)
             self.model_id = ident
+            self.int8 = None
+            if self.conf.get("int8", True) is not False:
+                i8 = {}
+                got = int8_estimator(i8, lambda: verified_model_dir(ident={}))
+                self.int8 = (*got, i8) if got else None
         print("loading model…", flush=True)
-        self.tts = load_voice(self.model_dir, threads(self.conf), self.mapped)
+        n = threads(self.conf)
+        try:
+            self.tts = load_voice(self.model_dir, n, self.mapped, self.int8[0] if self.int8 else None)
+        except Exception as e:
+            if not self.int8:
+                raise
+            print("the int8 voice didn't load; using full precision:", e, flush=True)
+            self.int8 = None
+            self.tts = load_voice(self.model_dir, n, self.mapped)
         self.margin = self.tts.model.dp_ort = DurationMargin(self.tts.model.dp_ort)
+
+    def _int8_unchanged(self):
+        """False if the int8 files in use were changed or removed since they were hashed."""
+        if not self.int8:
+            return True
+        _, manifest, ident = self.int8
+        return model_identity(INT8_DIR, manifest) == ident
 
     def ensure_model(self):
         with self.lock:
@@ -574,11 +738,7 @@ class Daemon:
             if gen == self.gen and self.state.get("status") == "loading":
                 self.push(status="idle", text="")   # nothing speakable: don't stay on loading
             return
-        if len(parts[0]) > 90:
-            m = re.search(r"[,;:]\s", parts[0][30:])
-            if m:
-                k = 30 + m.end()
-                parts[0:1] = [parts[0][:k].strip(), parts[0][k:].strip()]
+        parts = first_cut(parts)
         ready = {}                 # index -> (path, seconds)
         cv = threading.Condition()
         failed = []                # set by the producer if synthesis or writing fails

@@ -74,10 +74,10 @@ def test_reload_rehashes_only_when_a_file_changed(tmp_path, monkeypatch):
 
 
 def test_thread_count_is_bounded():
-    assert speakd.threads({}) == 4
+    assert speakd.threads({}) == 3
     assert speakd.threads({"threads": 64}) == 16
     assert speakd.threads({"threads": 0}) == 1
-    assert speakd.threads({"threads": "many"}) == 4
+    assert speakd.threads({"threads": "many"}) == 3
     assert speakd.UNLOAD_AFTER == 60 < speakd.IDLE_EXIT
 
 

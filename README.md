@@ -52,7 +52,7 @@ SpeakUp holds almost no memory when you're not using it. Your first press starts
 It's also built to stay out of the way of a heavy build:
 
 - **Little memory of its own:** while reading, about 70 MB is private to the reader. The voice model (about 400 MB) is used straight from the disk cache, so process monitors count it, but the system can drop it at any moment without swapping.
-- **Less CPU:** 4 threads that sleep between steps instead of spinning. Set `threads` in the config file to change the number.
+- **Less CPU:** 3 threads that sleep between steps instead of spinning. Set `threads` in the config file to change the number.
 - **An ordinary app to the system:** the reader runs in `app.slice` like your other apps, not inside the compositor's protected group.
 
 | | Time to first word |
@@ -84,7 +84,7 @@ speakup speed 1.3        # or: +, -
 speakup view orb         # or: bar, toggle
 ```
 
-Your voice and speed are remembered between reads. Settings are saved in `~/.config/speakup/config.toml`, including `lang` for any of Supertonic's 31 languages, `steps` for quality (5–12), `view` (`bar` or `orb`), `threads` for how many CPU threads the voice uses (1–16, default 4), and `glow = false` if you'd rather the edge stay still.
+Your voice and speed are remembered between reads. Settings are saved in `~/.config/speakup/config.toml`, including `lang` for any of Supertonic's 31 languages, `steps` for quality (5–12), `view` (`bar` or `orb`), `threads` for how many CPU threads the voice uses (1–16, default 3), `int8 = false` to use the full-precision voice model instead of the lighter int8 one, and `glow = false` if you'd rather the edge stay still.
 
 ## Privacy
 
@@ -92,7 +92,7 @@ Your voice and speed are remembered between reads. Settings are saved in `~/.con
 - **Private hand-off:** text passes from the reader to the bar through a file only you can read (`$XDG_RUNTIME_DIR/speakup-state.json`, mode 0600). It never appears in command-line arguments other programs can list. SpeakUp refuses to run if that folder isn't private to you, and never falls back to `/tmp`.
 - **Limits:** one request holds up to 50,000 characters. The reader prepares at most three sentences of audio ahead and stops working while paused, so a long article never fills memory.
 - **Pinned dependencies:** the reader always runs as `uv run --frozen --script`, which installs only the exact versions in `daemon/speakup.py.lock` and checks every download against its recorded hash.
-- **Verified model:** before loading, every model file is checked against `daemon/model.sha256` (one pinned Hugging Face revision). A cache that doesn't match is never loaded. The memory-mapped copy SpeakUp makes from those files is checked the same way, against `daemon/mapped.sha256`; if it doesn't come out identical, the original files are used.
+- **Verified model:** before loading, every model file is checked against `daemon/model.sha256` (one pinned Hugging Face revision). A cache that doesn't match is never loaded. The memory-mapped copy SpeakUp makes from those files is checked the same way, against `daemon/mapped.sha256`; if it doesn't come out identical, the original files are used. The same goes for the int8 part SpeakUp makes (`daemon/int8.sha256`). Once files have passed, later starts skip the hashing only while every file's device, inode, size, modification and change time are exactly as recorded.
 
 ## Uninstall
 
