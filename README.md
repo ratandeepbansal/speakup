@@ -14,7 +14,7 @@ While it reads, a small bar at the bottom of the screen shows the sentence and l
 <p align="center">
   <img src="preview.png" alt="The full bar: the sentence with its spoken words lit, voice and speed controls, Pause, Stop and Shrink" height="160">
   &nbsp;
-  <img src="preview-orb.png" alt="The same reader shrunk to a small orb: a dark circle with an accent disc inside and the light travelling around its edge" height="160">
+  <img src="preview-orb.png" alt="The same reader shrunk to a small orb: a dark circle with a green fluid moving inside and the light travelling around its edge" height="160">
 </p>
 <p align="center"><sub>The full bar, and the same read shrunk to the orb</sub></p>
 
@@ -34,6 +34,8 @@ The first press takes about a minute: uv builds SpeakUp's Python environment fro
 - **Shortcut:** the plugin adds it to Hyprland while it's running. If the key is already taken, it leaves your binding alone. To pick another key, add `shortcut = "SUPER + ALT + R"` to `~/.config/speakup/config.toml`, or `shortcut = ""` to turn it off. Then run `hyprctl reload`.
 
 Needs: `uv`, `wl-clipboard`, PipeWire (`pw-play`), and `ffmpeg` for speeds above 1.4×. All of them come with Omarchy.
+
+To update, run `omarchy plugin update io.github.ratandeepbansal.speakup`. If the reader on screen looks unchanged afterwards, run `omarchy restart shell`: the shell keeps the reader loaded and can go on showing the old one until it restarts.
 
 ### Coming from SpeakUp 2
 
