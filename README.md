@@ -18,7 +18,7 @@ While it reads, a small bar at the bottom of the screen shows the sentence and l
 </p>
 <p align="center"><sub>The full bar, and the same read shrunk to the orb</sub></p>
 
-- **Shrink:** turns the bar into a small glowing orb with no text. The light still travels around it once per sentence and swells with the voice. Hover over the orb for its controls (voice, speed, Stop, Expand), click it to pause or resume, and scroll on it to change speed. SpeakUp remembers which view you used last and opens in it next time.
+- **Shrink:** turns the bar into a small orb at the top of the screen, with no text. A fluid in your theme's accent colour moves inside it with the voice, and the light still travels around it once per sentence. Hover over the orb for its controls (voice, speed, Stop, Expand), click it to pause or resume, and scroll on it to change speed. SpeakUp remembers which view you used last and opens in it next time.
 
 ## Install
 

@@ -54,6 +54,7 @@ Item {
   // Lights words by share of characters spoken: a fair stand-in for timing
   // when the model gives none.
   readonly property string rendered: {
+    if (root.orb && !card.morphing) return ""      // the orb shows no text
     var total = root.text.length, upto = total * root.progress, seen = 0, lit = "", dim = ""
     for (var i = 0; i < words.length; i++) {
       var w = words[i]
@@ -85,6 +86,7 @@ Item {
     if (p.glow !== undefined) root.glowOn = !!p.glow
     if (p.view && Date.now() > root.viewHoldUntil) root.applyView(p.view === "orb" ? "orb" : "bar")
     if (newSentence) { root.pausedFor = 0; root.progress = 0 }
+    if (newSentence && root.orb && root.status === "speaking") hop.restart()
     root.paused = !!p.paused
     if (root.paused && !wasPaused) root.pausedAt = Date.now()
     if (!root.paused && wasPaused) root.pausedFor += Date.now() - root.pausedAt
@@ -224,6 +226,18 @@ Item {
       property real angle: 90         // gradient angles run counter-clockwise: 90 = top centre
       property real level: 0.35       // halo strength 0..1, smoothed
       property real ember: 0.22
+      // The orb is a circle, so its light is the same ring picture turned round: nothing
+      // is repainted or blurred again. The bar still moves the gradient itself.
+      readonly property bool turning: root.orb && !card.morphing
+      readonly property bool swaying: root.orb && root.status === "loading"   // no light yet
+      property real spin: 0           // degrees clockwise, orb only
+      property real flow: 0           // the orb's fluid: how far it has moved
+      property real pulse: 0          // the orb's fluid: each syllable, 0..1
+      function point(p) {
+        if (glow.turning) { glow.angle = 90; glow.spin = 360 * (((p % 1) + 1) % 1) }
+        else { glow.spin = 0; glow.angle = glow.perimeterAngle(p) }
+      }
+      transform: Translate { y: card.lift + card.doze }
       x: card.x - spread
       y: card.y - spread
       width: card.width + 2 * spread
@@ -236,7 +250,6 @@ Item {
       // way around the border, starting at top centre and running clockwise. Using
       // distance along the edge keeps the band's speed even on a wide card.
       function perimeterAngle(p) {
-        if (root.orb && !card.morphing) return 90 - 360 * (((p % 1) + 1) % 1)   // a circle: even angle
         var w = card.width, h = card.height, per = 2 * (w + h)
         var d = ((p % 1) + 1) % 1 * per, x, y
         if (d < w / 2)               { x = d;                 y = -h / 2 }
@@ -248,14 +261,14 @@ Item {
       }
       property real lap: 0            // loading comet, 0..1 per lap
 
-      // Loading: one slow comet lap every 3.2 s.
-      onLapChanged: if (root.status === "loading") glow.angle = glow.perimeterAngle(glow.lap)
+      // Loading: one slow comet lap every 3.2 s. The orb sways instead.
+      onLapChanged: if (root.status === "loading") glow.point(glow.lap)
       NumberAnimation on lap {
         id: comet
         from: 0; to: 1
         duration: 3200
         loops: Animation.Infinite
-        running: glow.live && root.status === "loading"
+        running: glow.live && root.status === "loading" && !root.orb
       }
       // Paused: the halo breathes very slowly around a low ember.
       SequentialAnimation on ember {
@@ -270,15 +283,16 @@ Item {
         repeat: true
         running: glow.live
         onTriggered: {
-          var target
+          var target, loud = 0
           if (root.paused) {
             target = glow.ember
           } else if (root.status === "speaking" && root.duration > 0) {
-            glow.angle = glow.perimeterAngle(root.progress)
+            glow.point(root.progress)
             var t = (Date.now() - root.started - root.pausedFor) / 1000
             var i = Math.floor(t * 30)
             var d = i >= 0 && i < root.env.length ? root.env.charCodeAt(i) - 48 : 0
-            target = 0.25 + 0.75 * d / 9
+            loud = d / 9
+            target = 0.25 + 0.75 * loud
           } else if (root.status === "loading") {
             target = 0.4
           } else {
@@ -286,6 +300,11 @@ Item {
           }
           // Slow both ways, so it follows phrases rather than flickering with syllables.
           glow.level += (target - glow.level) * (target > glow.level ? 0.08 : 0.03)
+          if (root.orb) {
+            // The fluid follows syllables, quicker than the halo, and flows faster when loud.
+            glow.pulse += (loud - glow.pulse) * (loud > glow.pulse ? 0.5 : 0.28)
+            glow.flow += 0.033 * (root.paused ? 0.12 : 0.6 + 1.5 * glow.level)
+          }
         }
       }
 
@@ -331,11 +350,14 @@ Item {
         blur: 1.0
         blurMax: 64
         blurMultiplier: 0.6
-        opacity: root.glowOn ? 0.35 * glow.level : 0.2
+        rotation: glow.spin
+        opacity: glow.swaying ? 0 : root.glowOn ? 0.35 * glow.level : 0.2
       }
       MultiEffect {
         anchors.fill: edgeRing
         source: edgeRing
+        rotation: glow.spin
+        opacity: glow.swaying ? 0 : 1
       }
     }
 
@@ -348,6 +370,26 @@ Item {
       width: root.orb ? root.orbSize : root.cardWidth
       height: root.orb ? root.orbSize : card.barHeight
       Timer { id: morphDone; interval: Style.duration(340); onTriggered: card.morphing = false }
+      // The orb's own small movements. Each is drawn once and only moved, and each takes
+      // its length from Style.duration, so they go when shell animations are off.
+      property real lift: 0           // a hop as every sentence starts
+      property real doze: root.orb && root.paused ? Math.round(Style.space(3)) : 0   // sinks while paused
+      Behavior on doze { NumberAnimation { duration: Style.duration(220); easing.type: Easing.OutCubic } }
+      transform: Translate { y: card.lift + card.doze }
+      SequentialAnimation {
+        id: hop
+        NumberAnimation { target: card; property: "lift"; to: -Style.space(5); duration: Style.duration(110); easing.type: Easing.OutCubic }
+        NumberAnimation { target: card; property: "lift"; to: 0; duration: Style.duration(170); easing.type: Easing.InOutSine }
+      }
+      // While the first sentence is being voiced, the orb sways from side to side.
+      SequentialAnimation {
+        id: sway
+        loops: Animation.Infinite
+        running: root.orb && root.status === "loading" && Style.duration(300) > 0
+        onRunningChanged: if (!running) card.anchors.horizontalCenterOffset = 0
+        NumberAnimation { target: card; property: "anchors.horizontalCenterOffset"; to: -Style.space(3); duration: Style.duration(300); easing.type: Easing.InOutSine }
+        NumberAnimation { target: card; property: "anchors.horizontalCenterOffset"; to: Style.space(3); duration: Style.duration(300); easing.type: Easing.InOutSine }
+      }
       Behavior on width {
         enabled: card.morphing
         SequentialAnimation {
@@ -370,8 +412,16 @@ Item {
         }
       }
       anchors.horizontalCenter: parent.horizontalCenter
-      anchors.bottom: parent.bottom
-      anchors.bottomMargin: Style.space(110)
+      // The orb waits at the top of the screen, just under the bar; the reading bar sits
+      // near the bottom like a subtitle. Switching between them glides from one to the other.
+      y: root.orb ? Style.bar.sizeHorizontal + Style.space(20) : parent.height - height - Style.space(110)
+      Behavior on y {
+        enabled: card.morphing
+        SequentialAnimation {
+          PauseAnimation { duration: root.orb ? Style.duration(80) : 0 }
+          NumberAnimation { duration: Style.duration(240); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut }
+        }
+      }
       z: 1                            // above the orb's controls capsule, which sits behind it
       // "Nothing selected" in the orb: one short shake, beside the hint above it.
       SequentialAnimation {
@@ -391,9 +441,16 @@ Item {
       }
       radius: root.orb ? root.orbSize / 2 : Style.cornerRadius
       opacity: root.opened ? 1 : 0
-      scale: root.opened ? 1 : 0.97
+      scale: root.opened ? 1 : (root.orb ? 0.9 : 0.97)
       Behavior on opacity { NumberAnimation { duration: Style.duration(root.opened ? 180 : 120); easing.type: Easing.OutCubic } }
-      Behavior on scale { NumberAnimation { duration: Style.duration(180); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut } }
+      // The orb springs open a little past its size and settles; the bar just eases in.
+      Behavior on scale {
+        NumberAnimation {
+          duration: Style.duration(root.orb && root.opened ? 260 : 180)
+          easing.type: root.orb && root.opened ? Easing.OutBack : Easing.OutCubic
+          easing.overshoot: 2.4
+        }
+      }
 
       // The sentence, in a three-line window that scrolls with the reading
       // so the spoken word stays in view, however long the sentence is.
@@ -496,16 +553,40 @@ Item {
       }
 
       // ---------- orb ----------
-      // A disc of the accent colour that swells with the voice, like the halo.
+      // A fluid in the theme's accent and its two neighbouring hues. The voice stirs it:
+      // loudness over a phrase brightens and speeds it, each syllable swells it. It is
+      // drawn by one small shader (shaders/fluid.frag); only three numbers change per frame.
+      ShaderEffect {
+        id: fluid
+        readonly property bool glyph: orbMouse.containsMouse || root.paused
+        function hue(shift, lighter) {
+          var a = Commons.Color.accent, h = a.hslHue < 0 ? 0 : a.hslHue
+          return Qt.hsla((h + shift + 1) % 1, a.hslSaturation, Math.min(0.9, a.hslLightness + lighter), 1)
+        }
+        property real flow: glow.flow
+        property real level: glow.level
+        property real pulse: glow.pulse
+        property color c1: Commons.Color.accent
+        property color c2: fluid.hue(0.11, 0.08)
+        property color c3: fluid.hue(-0.11, 0.04)
+        anchors.centerIn: parent
+        width: root.orbSize - card.borderLeft - card.borderRight
+        height: width
+        visible: opacity > 0
+        opacity: root.orb && !card.morphing ? (fluid.glyph ? 0.4 : 1) : 0   // dims under the pause glyph
+        Behavior on opacity { NumberAnimation { duration: Style.duration(160) } }
+        fragmentShader: Qt.resolvedUrl("shaders/fluid.frag.qsb")
+      }
+      // If the shader cannot load, the plain accent disc stands in.
       Rectangle {
         anchors.centerIn: parent
         width: root.orbSize * 0.56
         height: width
         radius: width / 2
         color: Commons.Color.accent
+        visible: fluid.status === ShaderEffect.Error
         opacity: root.orb && !card.morphing ? (root.paused ? 0.10 : 0.08 + 0.32 * glow.level) : 0
         scale: 0.8 + 0.25 * glow.level
-        Behavior on opacity { NumberAnimation { duration: Style.duration(160) } }
       }
       // Pause or resume by clicking the orb; scroll on it for speed.
       MouseArea {
@@ -532,15 +613,16 @@ Item {
         }
         Shape {
           anchors.fill: parent
+          id: resume
           visible: root.paused
           preferredRendererType: Shape.CurveRenderer
           ShapePath {
             strokeWidth: 0
             fillColor: root.ink
-            startX: width * 0.22; startY: 0
-            PathLine { x: width; y: height / 2 }
-            PathLine { x: width * 0.22; y: height }
-            PathLine { x: width * 0.22; y: 0 }
+            startX: resume.width * 0.22; startY: 0
+            PathLine { x: resume.width; y: resume.height / 2 }
+            PathLine { x: resume.width * 0.22; y: resume.height }
+            PathLine { x: resume.width * 0.22; y: 0 }
           }
         }
       }
@@ -593,11 +675,11 @@ Item {
       }
     }
 
-    // "Nothing selected" has no room in the orb, so a one-line hint shows above it.
+    // "Nothing selected" has no room in the orb, so a one-line hint shows under it.
     Rectangle {
       readonly property bool on: root.orb && root.status === "empty"
       anchors.horizontalCenter: card.horizontalCenter
-      y: card.y - height - Style.space(12)
+      y: card.y + card.height + Style.space(12)
       width: hint.implicitWidth + Style.space(24)
       height: hint.implicitHeight + Style.space(12)
       radius: height / 2

@@ -1,5 +1,15 @@
 # Changelog
 
+## 3.5.0
+
+A livelier orb that costs less to draw.
+
+- **A fluid inside the orb.** The accent disc is replaced by a moving surface in your theme's accent colour and its two neighbouring hues. Loudness over a phrase brightens and speeds it; each syllable swells it. It is one small shader (`shaders/fluid.frag`, shipped compiled as `fluid.frag.qsb`; a test rebuilds it and checks the bytes match). If it can't load, the old disc is shown.
+- **The orb moves.** It springs open, sways while the first sentence is being voiced, hops as each sentence starts, and sinks a little while paused. These follow the shell's animation setting, so they go when animations are off.
+- **The orb sits at the top of the screen**, just under the bar. The reading bar stays near the bottom; Shrink and Expand glide between the two. The "Select some text first" hint now shows under the orb.
+- **About half the drawing cost in the orb.** The travelling light used to be repainted and blurred again on every frame. For the orb it is now painted once and turned. Measured in a test shell running only the reader, speaking in the orb: about 5 to 7% of one core, against about 10.6% before.
+- **Fixed: the resume triangle.** The orb showed nothing in its centre while paused; it now shows the triangle.
+
 ## 3.4.0
 
 A quicker first word, and a lighter voice model. Times are from the key press to the first word on a 12-core laptop, against 3.3.0.
